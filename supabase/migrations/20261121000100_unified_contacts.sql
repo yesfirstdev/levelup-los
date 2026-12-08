@@ -1,4 +1,9 @@
 -- Fork port of upstream 20261121000100_unified_contacts.sql; existing hosted migrations remain unchanged.
+-- One PostgreSQL statement: the guarded DDL stays atomic even when the
+-- migration runner does not open an explicit transaction around the file.
+do $levelup_atomic_port$
+begin
+  execute $levelup_contact_ddl$
 -- Fork precondition: this rollout cannot silently collapse legacy contacts.
 -- Hold locks for the entire migration transaction; be conservative if anything
 -- was added after the preflight and preserve all rows by aborting.
@@ -7526,3 +7531,7 @@ revoke all on function public.card_tasks_guard() from public, anon, authenticate
 revoke all on function public.customer_moves_after_delete() from public, anon, authenticated;
 revoke all on function public.pipeline_moves_after_delete() from public, anon, authenticated;
 revoke all on function public.pipeline_step_cancellations_after_insert() from public, anon, authenticated;
+
+  $levelup_contact_ddl$;
+end
+$levelup_atomic_port$;
