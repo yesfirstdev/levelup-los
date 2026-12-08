@@ -108,7 +108,6 @@ insert into public.people (id, workspace_id, name, biz_class, sponsor_id, owner_
   ('ctpb', 'ctw', 'Paul Beas',       'prospect',   'ctb',  null, null,               '555-0105', null,              null, null),
   ('ctpx', 'ctw', 'Pax Xavs',        'prospect',   'ctx',  null, null,               null,       null,              null, null),
   ('ctpo', 'ctw', 'Orla Cals',       'prospect',   'ctc',  null, null,               null,       null,              null, null),
-  ('ctca', 'ctw', 'Cara Customer',   'customer',   null,   'cta', null,              '555-0201', null,              null, null),
   ('ctz',  'cty', 'Zed Elsewhere',   'ibo',        null,   null, app_private.workspace_today('ctw') - 500, null,       null,              'IBO-SECRET-Z', null);
 insert into auth.users (instance_id, id, aud, role, email)
 select '00000000-0000-0000-0000-000000000000', pg_temp.login(n), 'authenticated', 'authenticated', 'card-test-' || n || '@card.test'

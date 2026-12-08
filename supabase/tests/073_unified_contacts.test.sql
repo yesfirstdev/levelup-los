@@ -3000,9 +3000,10 @@ select is(
             '|' order by p.proname)
      from pg_proc p
      join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname in ('downline_ids', 'sponsor_chain')),
-  'downline_ids:true:search_path="":false:false:true|sponsor_chain:true:search_path="":false:false:true',
-  'It6-D3: downline_ids & sponsor_chain are SECURITY DEFINER with empty search_path and granted ONLY to authenticated');
+    where (n.nspname, p.proname) in (('app_private', 'downline_ids'), ('public', 'sponsor_chain'))) || '|' ||
+  (to_regprocedure('public.downline_ids(text)') is null)::text,
+  'downline_ids:true:search_path="":false:false:true|sponsor_chain:true:search_path="":false:false:true|true',
+  'It6-D3: downline_ids stays private; both scoped helpers retain empty search_path and deny anonymous execute');
 
 -- ---------------------------------------------------------------------------
 -- 13D. It6-D4: Reverse-asymmetry recruiting-track write guards in people_guard()
@@ -4674,15 +4675,19 @@ select is(
   (select count(*)::text
      from pg_proc p
      join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public'
+    where n.nspname = 'app_private'
       and p.proname in ('can_own_list', 'person_workspace', 'has_paid', 'customer_move_is_latest', 'pipeline_move_is_latest')
       and p.prosecdef
       and coalesce(array_to_string(p.proconfig, ','), '') = 'search_path=""'
       and not has_function_privilege('public', p.oid, 'execute')
       and not has_function_privilege('anon', p.oid, 'execute')
-      and has_function_privilege('authenticated', p.oid, 'execute')),
+      and has_function_privilege('authenticated', p.oid, 'execute')
+      and not exists (
+        select 1 from pg_proc q join pg_namespace r on r.oid = q.pronamespace
+        where r.nspname = 'public' and q.proname = p.proname
+      )),
   '5',
-  'It9-D9: all 5 scoped SECURITY DEFINER helpers have empty search_path and EXECUTE granted ONLY to authenticated');
+  'It9-D9: all 5 scoped definers live only in app_private, retain empty search_path, and deny anonymous execute');
 
 -- ---------------------------------------------------------------------------
 -- 16J. It9-D10: can_invite_person() blocks archived prospects
