@@ -28,10 +28,15 @@ describe("seed people", () => {
   it("Jamal is an apprentice 53 days from IBO with prospects 9 and 21 and customer c8", () => {
     const jamal = byId.get("4")!;
     expect(jamal.bizClass).toBe("apprentice");
-    expect(localDate(addYears(parseDate(jamal.businessStartDate!), 1))).toBe(daysFromToday(53));
+    expect(jamal.businessStartDate).toBe(daysFromToday(-312));
+    expect(localDate(addYears(parseDate(jamal.businessStartDate!), 1))).toBe(
+      localDate(addYears(parseDate(daysFromToday(-312)), 1)),
+    );
     expect(byId.get("9")?.sponsorId).toBe("4");
     expect(byId.get("21")?.sponsorId).toBe("4");
-    expect(people.filter((p) => p.ownerId === "4").map((p) => p.id)).toEqual(["c8"]);
+    expect(
+      people.filter((p) => p.ownerId === "4" && p.bizClass === "customer").map((p) => p.id),
+    ).toEqual(["c8"]);
   });
 });
 

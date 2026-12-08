@@ -21,7 +21,9 @@
 
 // Visibility rules (pure)
 export {
+  contactOwnerId,
   downlineIds,
+  visibleTeamIds,
   visibleIdSet,
   visiblePeople,
   visibleCustomers,
@@ -29,8 +31,13 @@ export {
   filterAttendances,
   sponsorChain,
   downlineOf,
+  type UplinePrivacyMap,
+  type UplinePrivacyRule,
   type Viewer,
 } from "./access";
+
+// Upline privacy controls (src/data/uplinePrivacy)
+export * from "./uplinePrivacy";
 
 // Navigation badges (chat feature)
 export { useUnreadChatsCount, useUnreadInboxCount } from "./badges";
@@ -104,8 +111,12 @@ export {
 
 // People
 export {
+  getVisibleIdSet,
   useVisibleIds,
   useVisiblePeople,
+  useVisibleTeamMembers,
+  useVisibleContacts,
+  useArchivedContacts,
   useVisibleTeam,
   usePerson,
   getPerson,
@@ -117,9 +128,12 @@ export {
   addPerson,
   updatePerson,
   updatePeople,
+  archiveContact,
+  restoreContact,
   removePerson,
   syncPeopleFromLos,
   getPersonByLosUid,
+  type ArchiveContactResult,
 } from "./people";
 export { syncLosEntries, type LosSyncEntry } from "./losSync";
 export { rosterWithout, opsWithoutPerson, opsWithoutEvent } from "./cascade";
@@ -131,7 +145,10 @@ export {
   makeEventRepeat,
   saveEventFollowing,
   removeEventFollowing,
+  moveEventOne,
+  moveEventFollowing,
   topUpSeries,
+  type MoveResult,
   type RepeatChoice,
   type SeriesResult,
 } from "./recurrence/api";
@@ -187,6 +204,11 @@ export {
   useLastContact,
   useContactSettings,
   useSales,
+  computeContactSpend,
+  useContactMetrics,
+  useContactMetricsMap,
+  EMPTY_CONTACT_SPEND,
+  type ContactSpendMetrics,
   useLearning,
   useTeamLearning,
   useLearningGoal,
@@ -233,11 +255,15 @@ export {
   HOME_CARDS,
   HOME_CARD_LABEL,
   arrangeHome,
+  hiddenCards,
+  hideHomeCard,
   moveHomeCard,
   nudgeHomeCard,
   resolveLayout,
   sameLayout,
   sanitizeLayout,
+  showHomeCard,
+  shownCards,
   type HomeArrangement,
   type HomeCardId,
   type HomeColumn,
@@ -298,6 +324,9 @@ export {
   apprenticeAlertLabel,
   missingRequiredFields,
   personPath,
+  isTeamMember,
+  isContact,
+  isArchived,
   isCustomer,
 } from "@/stores/peopleStore";
 export { DEMO_USERS, roleLabel } from "@/stores/sessionStore";
@@ -316,6 +345,7 @@ export {
 export type {
   CrmPerson,
   BizClass,
+  ListTier,
   PipelineStage,
   PersonPath,
   ApprenticeAlert,

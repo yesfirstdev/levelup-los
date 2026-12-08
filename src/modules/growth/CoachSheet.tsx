@@ -14,6 +14,7 @@ import {
   type GrowthPath,
 } from "@/data";
 import { useIsDesktop, Sensitive } from "@/components/brand";
+import { sensitive } from "@/lib/sensitive";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -383,6 +384,7 @@ function MarkForm({
         </Label>
         <Textarea
           id="coach-note"
+          {...sensitive("note")}
           rows={2}
           value={note}
           placeholder="e.g. From before the app"

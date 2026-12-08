@@ -6,7 +6,7 @@
 -- Self-contained (workspace agx), all rolled back.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(140);
+select plan(141);
 
 -- The team: leader Lena (agxl). Under her: apprentices Alex (agxa1) and Ann (agxa2). Under Alex: IBO Bea
 -- (agxb); under Bea: Abe (agxc, an apprentice whose first year is over, so effectively an IBO). So from Lena
@@ -205,8 +205,15 @@ select is((select array_agg(k order by k) from jsonb_object_keys(public.agent_li
   array['email', 'full_name', 'id', 'location', 'owner_id', 'owner_name', 'phone'], 'each with id, full_name, phone, email, location, owner_id, owner_name');
 select is((public.agent_list_customers() -> 'customers' -> 0) ->> 'owner_name', 'Lena Leader', 'owner name');
 select is((public.agent_list_customers() -> 'customers' -> 0) ->> 'owner_id', 'agxl', 'owner id');
+select is(pg_temp.col(public.agent_list_customers(false), 'customers', 'full_name'), 'Carl Customer,Cleo Customer,Cora Customer',
+  'mine_only = false shows downline customers by default');
+select pg_temp.as_postgres();
+insert into public.upline_privacy (workspace_id, person_id, contacts_access) values
+  ('agx', 'agxa1', 'private'),
+  ('agx', 'agxb', 'private');
+select pg_temp.as_connector(1, 1);
 select is(pg_temp.col(public.agent_list_customers(false), 'customers', 'full_name'), 'Cora Customer',
-  'mine_only = false shows the same: row-level security shows nobody else''s customers, a leader''s included');
+  'when downlines mark contacts private, mine_only = false shows only Lena''s customer');
 select is((public.agent_list_customers() ->> 'total')::int, 1, 'total');
 select is(public.agent_list_customers() ->> 'limit', '50', 'default limit');
 select is(public.agent_list_customers(true, 'zzz') ->> 'note', 'No customer matches that search.', 'a search with no match has its note');
@@ -275,14 +282,14 @@ select is(public.agent_whoami() ->> 'team_size', '0', 'Ann''s is 0');
 select pg_temp.as_connector(1, 1);
 select is((select array_agg(x order by x collate "C") from jsonb_array_elements_text(public.agent_whoami() -> 'can') x),
   (select array_agg(substr(p.proname::text, 7) order by p.proname::text collate "C") from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname like 'agent\_%'),
-  'a write connection can call every agent_ tool in the database');
+    where n.nspname = 'public' and p.proname like 'agent\_%' and p.prosrc not like '%agent_private.ctx(''delete'')%'),
+  'a write connection can call all read and write agent_ tools');
 select pg_temp.as_connector(1, 8);
 select is((select array_agg(x order by x collate "C") from jsonb_array_elements_text(public.agent_whoami() -> 'can') x),
   (select array_agg(substr(p.proname::text, 7) order by p.proname::text collate "C") from pg_proc p join pg_namespace n on n.oid = p.pronamespace
     where n.nspname = 'public' and p.proname like 'agent\_%' and p.prosrc like '%agent_private.ctx(false)%'),
   'a read connection can call exactly the tools that ask for read access');
-select is(jsonb_array_length(public.agent_whoami() -> 'can'), 11, 'eleven of them (the people, event and card reads)');
+select is(jsonb_array_length(public.agent_whoami() -> 'can'), 16, 'sixteen of them (the read-only tools)');
 select is(public.agent_whoami() -> 'can' ? 'log_learning', false, 'and not log_learning');
 select is(public.agent_whoami() ->> 'access', 'read', 'access is still shown');
 

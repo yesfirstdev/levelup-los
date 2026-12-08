@@ -404,7 +404,15 @@ function CustomerForm({
   return (
     <form onSubmit={submit} className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>{customer ? `Edit ${customer.name}` : "Add customer"}</DialogTitle>
+        <DialogTitle>
+          {customer ? (
+            <>
+              Edit <Sensitive kind="name">{customer.name}</Sensitive>
+            </>
+          ) : (
+            "Add customer"
+          )}
+        </DialogTitle>
         <DialogDescription>Only you can see your customers.</DialogDescription>
       </DialogHeader>
       <div className="grid gap-4 sm:grid-cols-2">

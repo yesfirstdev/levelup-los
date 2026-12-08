@@ -25,11 +25,11 @@ insert into public.people (id, workspace_id, name, biz_class, sponsor_id, busine
   ('cvp7', 'cvw', 'P Seven', 'prospect', 'cva', null),
   ('cvp8', 'cvw', 'P Eight', 'prospect', 'cva', null),
   ('cvpn', 'cvw', 'P Nobody','prospect', null,  null);
-insert into public.list_entries (id, workspace_id, owner_id, name) values
-  ('cve1', 'cvw', 'cva', 'Entry One'),
-  ('cve2', 'cvw', 'cva', 'Entry Two'),
-  ('cve3', 'cvw', 'cva', 'Entry Three'),
-  ('cve4', 'cvw', 'cva', 'Entry Four');
+insert into public.people (id, workspace_id, name, biz_class, owner_id, sponsor_id) values
+  ('cve1', 'cvw', 'Entry One', 'contact', 'cva', 'cva'),
+  ('cve2', 'cvw', 'Entry Two', 'contact', 'cva', 'cva'),
+  ('cve3', 'cvw', 'Entry Three', 'contact', 'cva', 'cva'),
+  ('cve4', 'cvw', 'Entry Four', 'contact', 'cva', 'cva');
 -- Leader steps: Lena's "Coffee chat" (after contact: First meeting band), "Gone step" (deleted below), "Hidden step"
 -- (hidden for Alex); and a customer step "Sampler".
 insert into public.pipeline_steps (id, workspace_id, owner_id, band, label, position) values

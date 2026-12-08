@@ -11,7 +11,9 @@ import { useRemoteStore } from "@/data/remote/extras";
 export function chatPeopleList(): { id: string; name: string }[] {
   const out = new Map<string, { id: string; name: string }>();
   for (const p of usePeopleStore.getState().people) {
-    if (p.bizClass !== "customer") out.set(p.id, { id: p.id, name: p.name });
+    if (p.bizClass !== "customer" && p.bizClass !== "contact") {
+      out.set(p.id, { id: p.id, name: p.name });
+    }
   }
   for (const d of useRemoteStore.getState().directory) {
     if (!out.has(d.personId)) out.set(d.personId, { id: d.personId, name: d.name });

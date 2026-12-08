@@ -94,7 +94,10 @@
  *      the highlight and the shadow. Variants: glass-reading (denser: dialogs,
  *      sheets, menus, toasts), glass-dark (dark glass in both themes: sidebar,
  *      the event card), glass-flat (tint only, no blur), glass-bar (flat, and no
- *      drop shadow: full-width bars and panes).
+ *      drop shadow: full-width bars and panes), glass-lifted (a layer lifted
+ *      above the page, such as a card being dragged: solid --surface backing,
+ *      no blur). A container with data-glass-still makes its direct glass
+ *      children drop their blur (tint kept) while something in it is dragged.
  *   3. A glass layer inside another one is demoted: the denser tint, no blur
  *      of its own (a nested backdrop-filter cannot see the picture anyway), so
  *      blur is never stacked and cards in cards stay readable.
@@ -192,6 +195,9 @@
   --color-stage-customer: var(--stage-customer);
   --color-stage-customer-soft: var(--amber-soft);
   --color-stage-customer-ink: var(--amber-ink);
+  --color-stage-contact: var(--stage-contact);
+  --color-stage-contact-soft: var(--info-soft);
+  --color-stage-contact-ink: var(--info-ink);
 
   /* Semantic tones */
   --color-good: var(--ok);
@@ -503,6 +509,30 @@ html[data-glass="on"] .glass-dark {
 html[data-glass="on"] .glass-flat {
   --glass-blur: none;
 }
+/*
+ * A layer lifted above the page (the card being dragged on Home): solid --surface under the sheen and
+ * no blur, so nothing behind it shows through and moving it costs no blur. The nested layers inside
+ * keep their usual denser tint, over that solid backing.
+ */
+html[data-glass="on"] .glass-lifted {
+  --glass-bg: var(--surface);
+  --glass-blur: none;
+}
+/*
+ * While a container carries data-glass-still (Home's edit mode, during a drag) its direct glass children
+ * (other than a glass-lifted one) drop their blur and keep their tint (the blur is off at once: a fade
+ * of the filter cost more frames than the small tone step it hides): a layer moving over
+ * many blurred layers would otherwise make the browser re-blur everything under it on every frame.
+ */
+html[data-glass="on"]
+  [data-glass-still]
+  > :is(
+    .glass,
+    :is(.rounded-card, [class*=":rounded-card"]):is(.bg-card, .bg-surface, .bg-popover)
+  ):not(.glass-lifted) {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 html[data-glass="on"] .glass-bar {
   --glass-blur: none;
   box-shadow:
@@ -600,5 +630,145 @@ html[data-backdrop="on"][data-glass="off"] .glass:not([class*="bg-"]) {
     --glass-track: var(--track);
     --glass-filter: none;
     --glass-filter-reading: none;
+  }
+}
+
+/*
+ * Pipeline conversion gradient glow (nothing -> yellow -> warm red -> red).
+ * Driven purely by existing semantic brand tokens (--brand-amber, --amber-strong,
+ * --danger, --line-fill, --fg) and CSS custom properties set from severity [0..1].
+ */
+.conversion-glow-band {
+  --conv-hue: color-mix(in oklch, var(--danger) var(--conv-red, 0%), var(--brand-amber));
+  border-color: color-mix(in srgb, var(--conv-hue) var(--conv-border-pct, 0%), var(--line-fill));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--conv-hue) var(--conv-ring-pct, 0%), transparent),
+    0 0 22px -2px color-mix(in srgb, var(--conv-hue) var(--conv-glow-pct, 0%), transparent);
+}
+
+.conversion-glow-col {
+  --conv-hue: color-mix(in oklch, var(--danger) var(--conv-red, 0%), var(--brand-amber));
+  border-color: color-mix(in srgb, var(--conv-hue) var(--conv-border-pct, 0%), var(--line-fill));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--conv-hue) var(--conv-ring-pct, 0%), transparent),
+    0 0 14px -2px color-mix(in srgb, var(--conv-hue) var(--conv-glow-pct, 0%), transparent);
+}
+
+.conversion-glow-col-milestone {
+  --conv-hue: color-mix(in oklch, var(--danger) var(--conv-red, 0%), var(--brand-amber));
+  border-color: color-mix(in srgb, var(--conv-hue) var(--conv-border-pct, 0%), var(--line-fill));
+  box-shadow:
+    inset 0 3px 0 var(--color-stage-ibo),
+    0 0 0 1px color-mix(in srgb, var(--conv-hue) var(--conv-ring-pct, 0%), transparent),
+    0 0 14px -2px color-mix(in srgb, var(--conv-hue) var(--conv-glow-pct, 0%), transparent);
+}
+
+.conversion-pct-tinted {
+  --conv-hue: color-mix(in oklch, var(--danger) var(--conv-red, 0%), var(--amber-strong));
+  color: color-mix(in srgb, var(--conv-hue) var(--conv-text-pct, 0%), var(--fg));
+}
+
+/*
+ * Progressive optical blur along the horizontal scroll boundaries of the desktop pipeline board.
+ * Rendered as sibling overlays (never mask-image on the scroller) so glass bands/cards inside
+ * keep full backdrop-filter sampling of the page background.
+ * Each overlay straddles the clip boundary (-16px outside to +48px inside = 64px wide; the
+ * scroller's clip edge sits at 75% from the inner edge), melting the cutoff without a hard line.
+ */
+.board-edge-blur {
+  position: absolute;
+  top: 0;
+  bottom: 0.875rem;
+  width: 4rem;
+  pointer-events: none;
+  z-index: 10;
+}
+.board-edge-blur-left {
+  left: -1rem;
+  --edge-dir: to left;
+}
+.board-edge-blur-right {
+  right: -1rem;
+  --edge-dir: to right;
+}
+.board-edge-blur-layer {
+  position: absolute;
+  inset: 0;
+  opacity: var(--edge-strength, 1);
+  transition: opacity 140ms ease-out;
+}
+.board-edge-blur-1 {
+  -webkit-backdrop-filter: blur(2.5px);
+  backdrop-filter: blur(2.5px);
+  -webkit-mask-image: linear-gradient(
+    var(--edge-dir),
+    transparent 0%,
+    black 38%,
+    black 80%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    var(--edge-dir),
+    transparent 0%,
+    black 38%,
+    black 80%,
+    transparent 100%
+  );
+}
+.board-edge-blur-2 {
+  -webkit-backdrop-filter: blur(7px);
+  backdrop-filter: blur(7px);
+  -webkit-mask-image: linear-gradient(
+    var(--edge-dir),
+    transparent 24%,
+    black 60%,
+    black 83%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    var(--edge-dir),
+    transparent 24%,
+    black 60%,
+    black 83%,
+    transparent 100%
+  );
+}
+.board-edge-blur-3 {
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  -webkit-mask-image: linear-gradient(
+    var(--edge-dir),
+    transparent 48%,
+    black 72%,
+    black 85%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    var(--edge-dir),
+    transparent 48%,
+    black 72%,
+    black 85%,
+    transparent 100%
+  );
+}
+/* Subtle solid-page dissolve when there is no background picture behind the board. */
+.board-edge-blur-scrim {
+  background: linear-gradient(
+    var(--edge-dir),
+    transparent 18%,
+    color-mix(in srgb, var(--app-bg) 82%, transparent) 72%,
+    var(--app-bg) 78%,
+    transparent 100%
+  );
+}
+html[data-backdrop="on"] .board-edge-blur-scrim {
+  display: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  .board-edge-blur-1,
+  .board-edge-blur-2,
+  .board-edge-blur-3 {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }

@@ -6,15 +6,14 @@ import {
   canEditListOf,
   canOwnList,
   cardBand,
-  customerFromEntry,
+  contactCustomerCards,
   customerReaches,
   doNotContactIds,
-  entryCards,
   entryError,
   isCustomerStale,
   moveEffects,
   referralSourcePersonIds,
-  visibleEntries,
+  visibleCustomerContacts,
 } from "./rules";
 import {
   CUSTOMER_BOARD,
@@ -22,11 +21,21 @@ import {
   type CustomerCard,
   type CustomerMove,
   type CustomerStep,
-  type ListEntry,
 } from "./types";
 
 const person = (id: string, bizClass: CrmPerson["bizClass"], sponsorId: string | null = null) =>
   ({ id, name: `P${id}`, bizClass, sponsorId, ownerId: null }) as CrmPerson;
+
+const contact = (id: string, ownerId: string, extra: Partial<CrmPerson> = {}): CrmPerson => ({
+  id,
+  name: `Name ${id}`,
+  bizClass: "contact",
+  ownerId,
+  sponsorId: ownerId,
+  listTier: "B",
+  joinedDate: "2026-10-01",
+  ...extra,
+});
 
 // Maria (1) → Anita (2) → Jamal (4) → Tasha (7); David (3) is Anita's crossline.
 const people: CrmPerson[] = [
@@ -36,27 +45,8 @@ const people: CrmPerson[] = [
   person("4", "apprentice", "2"),
   person("7", "apprentice", "4"),
   person("9", "prospect", "4"),
-  { ...person("c1", "customer"), ownerId: "4" },
+  { ...person("c1", "customer", "4"), ownerId: "4" },
 ];
-
-const entry = (id: string, ownerId: string, extra: Partial<ListEntry> = {}): ListEntry => ({
-  id,
-  ownerId,
-  name: `Name ${id}`,
-  howKnown: null,
-  phone: null,
-  email: null,
-  notes: null,
-  rating: null,
-  customerId: null,
-  prospectId: null,
-  referredBy: null,
-  referredByEntry: null,
-  addedBy: ownerId,
-  createdAt: "2026-10-01T15:00:00.000Z",
-  updatedAt: "2026-10-01T15:00:00.000Z",
-  ...extra,
-});
 
 const step = (id: string, ownerId: string, band: CustomerStep["band"], position = 0) =>
   ({
@@ -98,6 +88,7 @@ describe("the customer board layout", () => {
     const cols = columnsFor(chainOf(people, "4"), steps, [], CUSTOMER_BOARD);
     expect(cols.map((c) => c.id)).toEqual([
       "not_contacted",
+      "revisit",
       "contact",
       "sampled",
       "first_meeting",
@@ -105,6 +96,7 @@ describe("the customer board layout", () => {
       "first_sale",
       "sbox",
       "on_ditto",
+      "not_now",
       "referral_source",
       "not_interested",
       "do_not_contact",
@@ -113,6 +105,11 @@ describe("the customer board layout", () => {
       kind: "fixed",
       band: "start",
       label: "Not contacted yet",
+    });
+    expect(cols.find((c) => c.id === "revisit")).toMatchObject({
+      kind: "fixed",
+      band: "start",
+      label: "Ready to revisit",
     });
     expect(cols.find((c) => c.id === "on_ditto")).toMatchObject({
       kind: "milestone",
@@ -133,10 +130,12 @@ describe("the customer board layout", () => {
     const cols = columnsFor(chainOf(people, "4"), [], [], RECRUITING_BOARD);
     expect(cols.map((c) => c.id)).toEqual([
       "not_contacted",
+      "revisit",
       "contact",
       "first_meeting",
       "first_plan",
       "registered",
+      "not_now",
       "referral_source",
       "not_interested",
       "do_not_contact",
@@ -158,6 +157,8 @@ describe("the customer board layout", () => {
   it("knows each column's band (an unknown step counts as Contact)", () => {
     const steps = [step("sbox", "1", "first_sale")];
     expect(cardBand("not_contacted", steps)).toBe("start");
+    expect(cardBand("revisit", steps)).toBe("start");
+    expect(cardBand("not_now", steps)).toBe("out");
     expect(cardBand("do_not_contact", steps)).toBe("out");
     expect(cardBand("on_ditto", steps)).toBe("on_ditto");
     expect(cardBand("sbox", steps)).toBe("first_sale");
@@ -165,14 +166,21 @@ describe("the customer board layout", () => {
   });
 });
 
-describe("who sees and edits a list", () => {
-  const entries = [entry("a", "4"), entry("b", "7"), entry("c", "3"), entry("d", "1")];
+describe("who sees and edits contacts on the customer track", () => {
+  const roster = [
+    ...people,
+    contact("a", "4"),
+    contact("b", "7"),
+    contact("c", "3"),
+    contact("d", "1"),
+  ];
   const ids = (personId: string, role: "leader" | "ibo" | "apprentice" | "candidate") =>
-    visibleEntries(entries, people, { personId, role })
+    visibleCustomerContacts(roster, { personId, role })
       .map((e) => e.id)
+      .filter((id) => ["a", "b", "c", "d"].includes(id))
       .sort();
 
-  it("the owner and their uplines, never crosslines or downlines' uplines' lists", () => {
+  it("the owner and their uplines, never crosslines or downlines' uplines' contacts", () => {
     expect(ids("1", "leader")).toEqual(["a", "b", "c", "d"]);
     expect(ids("2", "ibo")).toEqual(["a", "b"]);
     expect(ids("4", "apprentice")).toEqual(["a", "b"]);
@@ -180,12 +188,12 @@ describe("who sees and edits a list", () => {
     expect(ids("3", "ibo")).toEqual(["c"]);
   });
 
-  it("candidates have no list", () => {
-    expect(visibleEntries(entries, people, { personId: "9", role: "candidate" })).toEqual([]);
-    expect(canEditListOf(people, { personId: "9", role: "candidate" }, "9")).toBe(false);
+  it("candidates have no customer contacts", () => {
+    expect(visibleCustomerContacts(roster, { personId: "9", role: "candidate" })).toEqual([]);
+    expect(canEditListOf(roster, { personId: "9", role: "candidate" }, "9")).toBe(false);
   });
 
-  it("only apprentices and IBOs have a list; uplines can add to it", () => {
+  it("only apprentices and IBOs own contacts; uplines can edit when privacy allows", () => {
     expect(canOwnList(people.find((p) => p.id === "9"))).toBe(false);
     expect(canOwnList(people.find((p) => p.id === "c1"))).toBe(false);
     expect(canEditListOf(people, { personId: "4", role: "apprentice" }, "7")).toBe(true);
@@ -203,7 +211,7 @@ describe("who sees and edits a list", () => {
 });
 
 describe("cards and moves", () => {
-  it("an entry without a card sits in Not contacted yet from the day it was added", () => {
+  it("a contact without a customer card sits in Not contacted yet from the day they joined", () => {
     const cards: CustomerCard[] = [
       {
         entryId: "b",
@@ -212,59 +220,29 @@ describe("cards and moves", () => {
         updatedAt: "",
       },
     ];
-    const out = entryCards([entry("a", "4"), entry("b", "4")], cards);
-    expect(out.map((x) => [x.entry.id, x.card.column, x.stored])).toEqual([
+    const out = contactCustomerCards(
+      [
+        contact("a", "4", { joinedDate: "2026-10-01" }),
+        contact("b", "4"),
+        contact("arch", "4", { archivedAt: "2026-10-02T00:00:00.000Z", archivedBy: "4" }),
+      ],
+      cards,
+    );
+    expect(out.map((x) => [x.person.id, x.card.column, x.stored])).toEqual([
       ["a", "not_contacted", false],
       ["b", "contact", true],
     ]);
-    expect(out[0].card.enteredAt).toBe("2026-10-01T15:00:00.000Z");
   });
 
-  it("First sale makes a customer once; On Ditto marks them (once)", () => {
-    expect(moveEffects({ customerId: null }, "contact", undefined)).toEqual({
-      createCustomer: false,
-      setDitto: false,
-    });
-    expect(moveEffects({ customerId: null }, "first_sale", undefined)).toEqual({
-      createCustomer: true,
-      setDitto: false,
-    });
-    expect(moveEffects({ customerId: "c1" }, "first_sale", {})).toEqual({
-      createCustomer: false,
-      setDitto: false,
-    });
-    // Straight to On Ditto from the list: a customer and a subscription at once.
-    expect(moveEffects({ customerId: null }, "on_ditto", undefined)).toEqual({
-      createCustomer: true,
-      setDitto: true,
-    });
-    expect(moveEffects({ customerId: "c1" }, "on_ditto", { dittoSince: "2026-09-01" })).toEqual({
-      createCustomer: false,
-      setDitto: false,
-    });
-    // Outcomes never make a customer.
-    expect(moveEffects({ customerId: null }, "out", undefined).createCustomer).toBe(false);
+  it("On Ditto marks dittoSince once; never duplicates people", () => {
+    expect(moveEffects(undefined, "contact")).toEqual({ setDitto: false });
+    expect(moveEffects(undefined, "first_sale")).toEqual({ setDitto: false });
+    expect(moveEffects({}, "on_ditto")).toEqual({ setDitto: true });
+    expect(moveEffects({ dittoSince: "2026-09-01" }, "on_ditto")).toEqual({ setDitto: false });
+    expect(moveEffects(undefined, "out")).toEqual({ setDitto: false });
   });
 
-  it("the customer belongs to the list's owner, with the entry's details", () => {
-    const c = customerFromEntry(
-      entry("a", "7", { name: "Grace", phone: "555", howKnown: "Gym" }),
-      "new-id",
-      "2026-10-13",
-    );
-    expect(c).toMatchObject({
-      id: "new-id",
-      name: "Grace",
-      bizClass: "customer",
-      ownerId: "7",
-      sponsorId: null,
-      phone: "555",
-      joinedDate: "2026-10-13",
-      notes: "From your list: Gym",
-    });
-  });
-
-  it("counts each milestone once per name; start and outcome columns count nothing", () => {
+  it("counts each milestone once per contact; start and outcome columns count nothing", () => {
     const moves = [
       move("a", "not_contacted", "start", "2026-10-01T10:00:00.000Z"),
       move("a", "contact", "contact", "2026-10-02T10:00:00.000Z"),
@@ -319,44 +297,34 @@ describe("cards and moves", () => {
 });
 
 describe("do not contact", () => {
-  it("hides the customer and the prospect behind a name in Do not contact", () => {
-    const entries = [
-      entry("a", "4", { customerId: "c1", prospectId: "9" }),
-      entry("b", "4", { customerId: "c2" }),
-    ];
+  it("returns the unified contact ids whose customer card is in Do not contact", () => {
     const card = (entryId: string, column: string): CustomerCard => ({
       entryId,
       column,
       enteredAt: "",
       updatedAt: "",
     });
-    expect([
-      ...doNotContactIds(entries, [card("a", "do_not_contact"), card("b", "contact")]),
-    ]).toEqual(["c1", "9"]);
-    expect(doNotContactIds(entries, [card("a", "not_interested")]).size).toBe(0);
+    expect([...doNotContactIds([card("c1", "do_not_contact"), card("c2", "contact")])]).toEqual([
+      "c1",
+    ]);
+    expect(doNotContactIds([card("c1", "not_interested")]).size).toBe(0);
   });
 });
 
 describe("Referral source on the customer board", () => {
-  it("tags the customer and the prospect behind a name in that column, nobody else", () => {
-    const entries = [
-      entry("a", "4", { customerId: "c1", prospectId: "9" }),
-      entry("b", "4", { customerId: "c2" }),
-      // A name on a list that is nobody's record yet: nobody to tag.
-      entry("n", "4"),
-    ];
+  it("tags the unified contact ids in Referral source, nobody else", () => {
     const card = (entryId: string, column: string): CustomerCard => ({
       entryId,
       column,
       enteredAt: "",
       updatedAt: "",
     });
-    const ids = referralSourcePersonIds(entries, [
-      card("a", "referral_source"),
-      card("b", "not_interested"),
-      card("n", "referral_source"),
+    const ids = referralSourcePersonIds([
+      card("c1", "referral_source"),
+      card("c2", "not_interested"),
+      card("le-4-1", "referral_source"),
     ]);
-    expect([...ids]).toEqual(["c1", "9"]);
-    expect(referralSourcePersonIds(entries, [card("b", "contact")]).size).toBe(0);
+    expect([...ids]).toEqual(["c1", "le-4-1"]);
+    expect(referralSourcePersonIds([card("c2", "contact")]).size).toBe(0);
   });
 });

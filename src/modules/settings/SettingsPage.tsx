@@ -18,20 +18,21 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { effectiveBizClass, logout, roleLabel, useCurrentUser, useMe } from "@/data";
 import { NOTIFY_OPTIONS, usePrefsStore } from "./prefsStore";
-import { AdminDebugCard } from "./AdminDebugCard";
 import { AgentsCard } from "./AgentsCard";
+import { UplinePrivacyCard } from "./UplinePrivacyCard";
 import { FeedbackInboxCard } from "@/modules/feedback/FeedbackInboxCard";
 
 const PAGE =
   "mx-auto grid w-full max-w-2xl content-start gap-4 px-4 py-5 lg:px-[26px] lg:py-[22px]";
 
-/** /settings: account, appearance, notification preferences and demo data. */
+/** /settings: account, privacy, appearance, notification preferences and demo data. */
 export function SettingsPage() {
   const [resetOpen, setResetOpen] = useState(false);
   return (
     <div className={PAGE}>
       <PageHeader title="Settings" subtitle="Your account and how the app looks and notifies you" />
       <AccountCard />
+      <UplinePrivacyCard />
       <FeedbackInboxCard />
       <SectionCard title="Appearance">
         <div className="grid gap-2">
@@ -43,7 +44,6 @@ export function SettingsPage() {
       </SectionCard>
       <NotificationsCard />
       <AgentsCard />
-      <AdminDebugCard />
       <SectionCard title="Data">
         <div>
           {IS_LOCAL_DEMO && (

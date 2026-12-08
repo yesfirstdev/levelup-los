@@ -57,8 +57,8 @@ import type {
   CustomerMove,
   CustomerPipelineData,
   CustomerStep,
-  ListEntry,
 } from "@/data/customerPipeline/types";
+import { takeMoveRevisit } from "@/data/pipeline/revisitStash";
 import { useCardTasksStore } from "@/data/cardTasks/store";
 import type { CardNote, CardTask, CardTasksData } from "@/data/cardTasks/types";
 import { useTeamStore } from "@/data/team/store";
@@ -67,6 +67,8 @@ import type { HomeLayout } from "@/data/homeLayout";
 import { useStageNamesStore, type StageNamesState } from "@/data/stageNames/store";
 import type { StageNameEntry } from "@/data/stageNames/rules";
 import type { Deputy, FeatureSwitch, TeamData } from "@/data/team/types";
+import { useUplinePrivacyStore } from "@/data/uplinePrivacy/store";
+import type { UplinePrivacy, UplinePrivacyData } from "@/data/uplinePrivacy/types";
 import { applyRemote, keyOf, syncContext, type Binding, type Row, type TableSpec } from "./engine";
 import * as m from "./rows";
 
@@ -189,7 +191,8 @@ export const peopleBinding: Binding<PeopleS> = {
       get: (s) => s.people,
       set: (people) => ({ people }),
       toRow: m.personToRow,
-      fromRow: m.personFromRow,
+      fromRow: (r) => m.personFromRow(r, me()),
+      serverColumns: ["added_by"],
     }),
   ],
 };
@@ -901,8 +904,8 @@ export const libraryBinding: Binding<LibS> = {
 // ---------------------------------------------------------------------------
 
 type PipeS = PipelineData;
-/** Card columns the client never sends (the database owns them). */
-const SERVER_CARD_COLS = ["person_id", "column_id", "entered_at"];
+/** Card columns the client never sends (the database owns them via move_pipeline_card). */
+const SERVER_CARD_COLS = ["person_id", "column_id", "entered_at", "revisit_at", "revisit_note"];
 const cardPatch = (row: Row): Row =>
   Object.fromEntries(Object.entries(row).filter(([k]) => !SERVER_CARD_COLS.includes(k)));
 /**
@@ -958,6 +961,9 @@ export const pipelineBinding: Binding<PipeS> = {
         );
         for (const r of sorted) {
           const card = usePipelineStore.getState().cards.find((x) => x.personId === r.person_id);
+          const stashed = takeMoveRevisit(String(r.id));
+          const revisitAt = stashed ? stashed.revisitAt : (card?.revisitAt ?? null);
+          const revisitNote = stashed ? stashed.revisitNote : (card?.revisitNote ?? null);
           const { data, error } = await c.client.rpc("move_pipeline_card", {
             p_person_id: r.person_id as string,
             p_to: r.to_column as string,
@@ -968,6 +974,8 @@ export const pipelineBinding: Binding<PipeS> = {
             p_hot: card ? card.rating === "hot" : undefined,
             // A new card's rating comes back on the RPC's row (it's shown as is).
             p_rating: card?.rating ?? undefined,
+            p_revisit_at: revisitAt ?? undefined,
+            p_revisit_note: revisitNote ?? undefined,
           });
           if (error) throw rpcError("move_pipeline_card", error);
           const out = (data ?? {}) as { move?: Row; card?: Row };
@@ -997,17 +1005,23 @@ export const pipelineBinding: Binding<PipeS> = {
         if (error) throw rpcError("load pipeline_cards", error);
         const have = new Set((data ?? []).map((r) => String(r.person_id)));
         for (const r of rows) {
+          const patch = cardPatch(r);
           const res = have.has(String(r.person_id))
-            ? await c.client
-                .from("pipeline_cards")
-                .update(cardPatch(r))
-                .eq("person_id", r.person_id as string)
-            : await c.client
-                .from("pipeline_cards")
-                .insert(
-                  { ...r, column_id: newCardColumn(r.person_id as string) },
-                  { defaultToNull: false },
-                );
+            ? Object.keys(patch).length
+              ? await c.client
+                  .from("pipeline_cards")
+                  .update(patch)
+                  .eq("person_id", r.person_id as string)
+              : { error: null }
+            : await c.client.from("pipeline_cards").insert(
+                {
+                  ...r,
+                  column_id: newCardColumn(r.person_id as string),
+                  revisit_at: null,
+                  revisit_note: null,
+                },
+                { defaultToNull: false },
+              );
           if (res.error) throw rpcError("write pipeline_cards", res.error);
         }
       },
@@ -1072,8 +1086,14 @@ export const pipelineBinding: Binding<PipeS> = {
 // ---------------------------------------------------------------------------
 
 type CustS = CustomerPipelineData;
-/** Customer card columns the client never sends (the database owns them). */
-const SERVER_CUSTOMER_CARD_COLS = ["entry_id", "column_id", "entered_at"];
+/** Customer card columns the client never sends (the database owns them via move_customer_card). */
+const SERVER_CUSTOMER_CARD_COLS = [
+  "entry_id",
+  "column_id",
+  "entered_at",
+  "revisit_at",
+  "revisit_note",
+];
 const customerCardPatch = (row: Row): Row =>
   Object.fromEntries(Object.entries(row).filter(([k]) => !SERVER_CUSTOMER_CARD_COLS.includes(k)));
 
@@ -1081,14 +1101,6 @@ export const customerPipelineBinding: Binding<CustS> = {
   name: "customerPipeline",
   store: useCustomerPipelineStore,
   specs: [
-    listSpec<CustS, ListEntry>({
-      table: "list_entries",
-      pk: ["id"],
-      get: (s) => s.entries,
-      set: (entries) => ({ entries }),
-      toRow: m.listEntryToRow,
-      fromRow: m.listEntryFromRow,
-    }),
     listSpec<CustS, CustomerStep>({
       table: "customer_steps",
       pk: ["id"],
@@ -1121,11 +1133,18 @@ export const customerPipelineBinding: Binding<CustS> = {
           String(a.moved_at).localeCompare(String(b.moved_at)),
         );
         for (const r of sorted) {
+          const card = useCustomerPipelineStore
+            .getState()
+            .cards.find((x) => x.entryId === r.entry_id);
+          const stashed = takeMoveRevisit(String(r.id));
+          const revisitAt = stashed ? stashed.revisitAt : (card?.revisitAt ?? null);
+          const revisitNote = stashed ? stashed.revisitNote : (card?.revisitNote ?? null);
           const { data, error } = await c.client.rpc("move_customer_card", {
             p_entry_id: r.entry_id as string,
             p_to: r.to_column as string,
             p_move_id: r.id as string,
-            p_customer_id: (r.created_customer_id as string | null) ?? undefined,
+            p_revisit_at: revisitAt ?? undefined,
+            p_revisit_note: revisitNote ?? undefined,
           });
           if (error) throw rpcError("move_customer_card", error);
           const out = (data ?? {}) as { move?: Row; card?: Row };
@@ -1143,9 +1162,7 @@ export const customerPipelineBinding: Binding<CustS> = {
       set: (cards) => ({ cards }),
       toRow: m.customerCardToRow,
       fromRow: m.customerCardFromRow,
-      // A card usually comes from its first move (written just before). A
-      // name still on the list gets one here, in "Not contacted yet", the
-      // first time its next step is set.
+      // A card usually comes from its first move (written just before).
       writeInsert: async (rows, c) => {
         const ids = rows.map((r) => r.entry_id as string);
         const { data, error } = await c.client
@@ -1155,14 +1172,20 @@ export const customerPipelineBinding: Binding<CustS> = {
         if (error) throw rpcError("load customer_cards", error);
         const have = new Set((data ?? []).map((r) => String(r.entry_id)));
         for (const r of rows) {
+          const patch = customerCardPatch(r);
           const res = have.has(String(r.entry_id))
-            ? await c.client
-                .from("customer_cards")
-                .update(customerCardPatch(r))
-                .eq("entry_id", r.entry_id as string)
+            ? Object.keys(patch).length
+              ? await c.client
+                  .from("customer_cards")
+                  .update(patch)
+                  .eq("entry_id", r.entry_id as string)
+              : { error: null }
             : await c.client
                 .from("customer_cards")
-                .insert({ ...r, column_id: "not_contacted" }, { defaultToNull: false });
+                .insert(
+                  { ...r, column_id: "not_contacted", revisit_at: null, revisit_note: null },
+                  { defaultToNull: false },
+                );
           if (res.error) throw rpcError("write customer_cards", res.error);
         }
       },
@@ -1289,6 +1312,26 @@ export const stageNamesBinding: Binding<StageNamesState> = {
   ],
 };
 
+// ---------------------------------------------------------------------------
+// Upline privacy (src/data/uplinePrivacy): your own row writable, downlines readable
+// ---------------------------------------------------------------------------
+
+export const uplinePrivacyBinding: Binding<UplinePrivacyData> = {
+  name: "uplinePrivacy",
+  store: useUplinePrivacyStore,
+  specs: [
+    listSpec<UplinePrivacyData, UplinePrivacy>({
+      table: "upline_privacy",
+      pk: ["person_id"],
+      get: (s) => s.rows,
+      set: (rows) => ({ rows }),
+      toRow: m.uplinePrivacyToRow,
+      fromRow: m.uplinePrivacyFromRow,
+      insert: "upsert",
+    }),
+  ],
+};
+
 export const ALL_BINDINGS = [
   peopleBinding,
   eventCategoriesBinding,
@@ -1305,4 +1348,5 @@ export const ALL_BINDINGS = [
   teamBinding,
   homeLayoutBinding,
   stageNamesBinding,
+  uplinePrivacyBinding,
 ] as unknown as Binding<unknown>[];

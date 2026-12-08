@@ -1,12 +1,12 @@
 import { toast } from "sonner";
-import { localDate } from "@/data";
+import { RATING_LABEL, localDate } from "@/data";
 import { downloadCsv, toCsv } from "@/lib/csvExport";
-import { stageWordOf, tagsOf, type PersonRow } from "./model";
+import { fmtUsd, stageWordOf, tagsOf, type PersonRow } from "./model";
 
 /**
- * Download the given rows as a CSV (same columns as before the redesign, plus
- * contact info). BizClass holds the type word for a prospect-class person
- * (Contact, Prospect, Filtered); Tags includes a derived "Referral source".
+ * Download the given rows as a CSV. Preserves BizClass, PipelineStage and Tags
+ * (never leaking the viewer's own tags) and adds unified contact tier, heat,
+ * statuses, LTV, Monthly Avg Spend and Archived state.
  */
 export function exportRowsCsv(rows: PersonRow[], label: string) {
   if (!rows.length) {
@@ -15,20 +15,26 @@ export function exportRowsCsv(rows: PersonRow[], label: string) {
   }
   const data = rows.map((r) => {
     const p = r.person;
-    const customer = p.bizClass === "customer";
+    const isContactRow = r.segment === "contacts";
     return {
       ID: p.id,
       Name: p.name,
       BizClass: stageWordOf(r),
+      ListTier: r.listTier ?? "",
+      Heat: r.rating ? RATING_LABEL[r.rating] : "",
+      HowKnown: p.howKnown ?? "",
+      CustomerStatus: isContactRow ? r.customerStatus.label : "",
+      RecruitingStatus: isContactRow ? r.recruitingStatus.label : "",
+      LTV: isContactRow ? fmtUsd(r.spend.ltv) : "",
+      MonthlyAvgSpend: isContactRow ? fmtUsd(r.spend.monthlyAvgSpend) : "",
+      ArchivedAt: p.archivedAt ?? "",
       "IBO#": p.iboNumber ?? "",
       "LTD#": p.ltdNumber ?? "",
       Location: p.location ?? "",
       Email: p.email ?? "",
       Phone: p.phone ?? "",
-      Sponsor: customer ? "" : (r.upline?.name ?? ""),
-      Owner: customer ? (r.upline?.name ?? "") : "",
-      MonthlyVolume: customer ? (p.monthlyVolume ?? "") : "",
-      JoinedDate: p.joinedDate ?? "",
+      Sponsor: isContactRow ? "" : (r.upline?.name ?? ""),
+      Owner: isContactRow ? (r.upline?.name ?? "") : "",
       BusinessStartDate: p.businessStartDate ?? "",
       PipelineStage: p.pipelineStage ?? "",
       ShowRate: r.showRate.eligible ? `${r.showRate.pct}%` : "",

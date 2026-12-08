@@ -43,11 +43,12 @@ describe("attendee stage filter", () => {
       ibo: 2,
       prospect: 1,
       customer: 1,
+      contact: 0,
     });
   });
 
   it("shows the Customer chip only when there are customers or it's selected", () => {
-    const none = { apprentice: 1, ibo: 0, prospect: 2, customer: 0 };
+    const none = { apprentice: 1, ibo: 0, prospect: 2, customer: 0, contact: 0 };
     expect(stageChips(none, [])).toEqual(["apprentice", "ibo", "prospect"]);
     expect(stageChips(none, ["customer"])).toEqual(["apprentice", "ibo", "customer", "prospect"]);
     expect(stageChips({ ...none, customer: 1 }, [])).toContain("customer");

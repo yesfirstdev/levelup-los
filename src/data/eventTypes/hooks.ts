@@ -102,9 +102,11 @@ export function useCanFollowUpMissed(personId: string | undefined): boolean {
   return useMemo(() => {
     if (!personId || !viewer || viewer.role === "candidate") return false;
     const p = people.find((x) => x.id === personId);
-    if (p?.bizClass === "customer") {
-      if (!ids.has(personId) || !p.ownerId) return false;
-      return p.ownerId === viewer.personId || isUplineOf(people, ids, viewer, p.ownerId);
+    if (!p || p.archivedAt) return false;
+    if (p.bizClass === "customer" || p.bizClass === "contact") {
+      const owner = p.ownerId ?? p.sponsorId;
+      if (!ids.has(personId) || !owner) return false;
+      return owner === viewer.personId || isUplineOf(people, ids, viewer, owner);
     }
     return isUplineOf(people, ids, viewer, personId);
   }, [people, ids, viewer, personId]);

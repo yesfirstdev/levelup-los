@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { effectiveBizClass, useDownline, useSponsorChain, type CrmPerson } from "@/data";
 import { PersonAvatar, SectionCard, StageChip, Sensitive } from "@/components/brand";
 
-const ORDER = { ibo: 0, apprentice: 1, prospect: 2, customer: 3 } as const;
+const ORDER = { ibo: 0, apprentice: 1, prospect: 2, customer: 3, contact: 4 } as const;
 const PREVIEW = 5;
 
 /** Sponsor chain → this person → direct downline, in stage colors (mockup "Team"). */

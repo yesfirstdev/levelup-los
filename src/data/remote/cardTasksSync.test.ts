@@ -20,7 +20,7 @@ import { usePeopleStore } from "@/stores/peopleStore";
 import { DEMO_USERS, useSessionStore } from "@/stores/sessionStore";
 import { seedPeople } from "@/data/seed";
 import { useCustomerPipelineStore } from "@/data/customerPipeline/store";
-import { removeListEntry } from "@/data/customerPipeline/mutations";
+import { removePerson } from "@/data/people";
 import { useCardTasksStore } from "@/data/cardTasks/store";
 import {
   addCardNote,
@@ -32,7 +32,7 @@ import {
 } from "@/data/cardTasks/mutations";
 import type { CardTask } from "@/data/cardTasks/types";
 import { replaceStore, startEngine, stopEngine, whenIdle, type Binding, type Row } from "./engine";
-import { cardTasksBinding, customerPipelineBinding } from "./bindings";
+import { cardTasksBinding, customerPipelineBinding, peopleBinding } from "./bindings";
 
 type Call = { table: string; kind: string; rows?: Row[]; patch?: Row; ids?: unknown };
 
@@ -97,17 +97,18 @@ const SERVER_ONLY = [
 ];
 
 async function setup(tasks: CardTask[] = []) {
-  usePeopleStore.setState({ people: seedPeople() });
+  const initialPeople = seedPeople();
   useSessionStore.setState({ user: DEMO_USERS.find((u) => u.personId === ME)! });
   const fake = fakeClient();
   startEngine({ client: fake.client, me: ME, myName: "Maria" }, [
+    peopleBinding as unknown as Binding<unknown>,
     cardTasksBinding as unknown as Binding<unknown>,
     customerPipelineBinding as unknown as Binding<unknown>,
   ]);
   // The rows as the server has them (the baseline), then wait for any writes to settle.
+  replaceStore(peopleBinding, { people: initialPeople });
   replaceStore(cardTasksBinding, { tasks, notes: [] });
   replaceStore(customerPipelineBinding, {
-    entries: [],
     steps: [],
     hides: [],
     cards: [],
@@ -121,7 +122,7 @@ async function setup(tasks: CardTask[] = []) {
 afterEach(() => {
   stopEngine();
   useCardTasksStore.setState({ tasks: [], notes: [] });
-  useCustomerPipelineStore.setState({ entries: [], steps: [], hides: [], cards: [], moves: [] });
+  useCustomerPipelineStore.setState({ steps: [], hides: [], cards: [], moves: [] });
 });
 
 describe("card tasks reach the database as exactly one write per action", () => {
@@ -237,37 +238,31 @@ describe("card tasks reach the database as exactly one write per action", () => 
     expect(calls[0].rows![0]).toMatchObject({ id: r.note.id, body: "Met at the gym" });
   });
 
-  it("removing a list name sends only the name's delete: the database cascades its tasks and notes", async () => {
+  it("deleting a unified contact sends only the person's delete: the database cascades its tasks and notes", async () => {
     const { calls } = await setup();
-    useCustomerPipelineStore.setState({
-      entries: [
+    usePeopleStore.setState((s) => ({
+      people: [
+        ...s.people,
         {
-          id: "le-1",
-          ownerId: "1",
+          id: "le-sync-1",
           name: "Lee List",
-          howKnown: null,
-          phone: null,
-          email: null,
-          notes: null,
-          rating: null,
-          customerId: null,
-          prospectId: null,
-          referredBy: null,
-          referredByEntry: null,
+          bizClass: "contact",
+          ownerId: "1",
+          sponsorId: "1",
+          listTier: "B",
           addedBy: "1",
-          createdAt: "2026-11-01T10:00:00.000Z",
-          updatedAt: "2026-11-01T10:00:00.000Z",
+          joinedDate: "2026-11-01",
         },
       ],
-    });
-    addCardTask({ board: "customer", id: "le-1" }, { title: "On the list" });
-    addCardNote({ board: "customer", id: "le-1" }, "A note");
+    }));
+    addCardTask({ board: "customer", id: "le-sync-1" }, { title: "On the board" });
+    addCardNote({ board: "customer", id: "le-sync-1" }, "A note");
     await whenIdle();
     calls.length = 0;
-    removeListEntry("le-1");
+    removePerson("le-sync-1");
     await whenIdle();
     expect(useCardTasksStore.getState().tasks).toHaveLength(0);
     expect(useCardTasksStore.getState().notes).toHaveLength(0);
-    expect(calls).toEqual([{ table: "list_entries", kind: "delete", ids: ["le-1"] }]);
+    expect(calls).toEqual([{ table: "people", kind: "delete", ids: ["le-sync-1"] }]);
   });
 });

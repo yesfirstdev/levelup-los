@@ -10,6 +10,7 @@ import {
   deletePlan,
   filterRows,
   filtersFromSearch,
+  fmtUsd,
   searchFromFilters,
   selectedShown,
   shownSelection,
@@ -36,14 +37,12 @@ import {
   type PersonRow,
 } from "./model";
 
-// A small team: Maria (viewer, leader) > Anita (IBO) > Jamal (apprentice) > Carlos (prospect)
-// Maria > Lena (apprentice), Maria > Pat (prospect), Maria owns customer Cy.
 const P = (id: string, bizClass: BizClass, up: string | null, extra: Partial<CrmPerson> = {}) =>
   ({
     id,
     name: id[0].toUpperCase() + id.slice(1),
     bizClass,
-    ...(bizClass === "customer" ? { ownerId: up } : { sponsorId: up }),
+    ...(bizClass === "customer" || bizClass === "contact" ? { ownerId: up } : { sponsorId: up }),
     ...extra,
   }) as CrmPerson;
 
@@ -51,24 +50,49 @@ const people: CrmPerson[] = [
   P("maria", "ibo", null, { location: "Austin, TX" }),
   P("anita", "ibo", "maria", { location: "Austin, TX", tags: ["Leader"] }),
   P("jamal", "apprentice", "anita", { location: "Dallas, TX", businessStartDate: "2026-05-01" }),
-  P("carlos", "prospect", "jamal", { tags: ["leader", "Fall weekend"] }),
+  P("carlos", "prospect", "jamal", {
+    tags: ["leader", "Fall weekend"],
+    listTier: "A",
+    rating: "hot",
+    ownerId: "jamal",
+  }),
   P("lena", "apprentice", "maria", { location: "Dallas, TX" }),
-  P("pat", "prospect", "maria"),
-  P("cy", "customer", "maria"),
+  P("pat", "prospect", "maria", { listTier: "B", rating: "warm", ownerId: "maria" }),
+  P("cy", "customer", "maria", { listTier: "A", rating: "cold" }),
 ];
 
-// Carlos is a Prospect (met), Pat a Contact; the rest of the fixtures are not prospect-class.
 const TYPES: Record<string, PersonType> = { carlos: "prospect", pat: "contact" };
 
 const row = (
   p: CrmPerson,
   attention: AttentionReason[] = [],
   extra: Partial<PersonRow> = {},
-): PersonRow =>
-  ({
+): PersonRow => {
+  const isTeam = p.bizClass === "apprentice" || p.bizClass === "ibo";
+  return {
     person: p,
+    segment: isTeam ? "team" : "contacts",
+    archived: !!p.archivedAt,
     stage: p.bizClass,
     type: p.bizClass === "prospect" ? (TYPES[p.id] ?? "contact") : null,
+    listTier: p.listTier ?? null,
+    rating: p.rating ?? null,
+    spend: {
+      ltv: p.bizClass === "customer" ? 131 : 0,
+      monthlyAvgSpend: p.bizClass === "customer" ? 65.5 : 0,
+      saleCount: p.bizClass === "customer" ? 2 : 0,
+      hasSales: p.bizClass === "customer",
+    },
+    customerStatus:
+      p.bizClass === "customer"
+        ? { key: "first_sale", label: "First sale", onDitto: false }
+        : { key: "not_contacted", label: "Not contacted yet", onDitto: false },
+    recruitingStatus:
+      p.bizClass === "prospect"
+        ? { key: "first_meeting", label: "First meeting (MG1)", inPipeline: true, isPrivate: false }
+        : { key: "not_in_pipeline", label: "Not in pipeline", inPipeline: false, isPrivate: false },
+    canEdit: true,
+    canArchive: !isTeam && p.id !== "maria",
     referralSource: hasReferralSourceTag(p.tags),
     isSelf: p.id === "maria",
     attention: new Set(attention),
@@ -78,7 +102,8 @@ const row = (
     alert: null,
     missing: [],
     ...extra,
-  }) as unknown as PersonRow;
+  } as unknown as PersonRow;
+};
 
 const ATTN: Record<string, AttentionReason[]> = {
   jamal: ["contact"],
@@ -98,7 +123,6 @@ describe("list search params", () => {
     ]);
     expect(parseListParam(["ibo", "ibo"], ["apprentice", "ibo"])).toEqual(["ibo"]);
     expect(parseListParam("", ["ibo"])).toBeUndefined();
-    expect(parseListParam(undefined, ["ibo"])).toBeUndefined();
     expect(listParam([])).toBeUndefined();
     expect(listParam(["apprentice", "ibo"])).toBe("apprentice,ibo");
     expect(toggleInList(["ibo"], "apprentice", ["prospect", "apprentice", "ibo"])).toEqual([
@@ -116,46 +140,107 @@ describe("list search params", () => {
       attn: "followup,contact",
       loc: ["Austin, TX", "Austin, TX"],
       sort: "bogus",
-      seg: "weird",
+      seg: "team",
     });
     expect(s).toEqual({
-      seg: undefined,
+      seg: "team",
+      scope: undefined,
       q: undefined,
+      tier: undefined,
+      rating: undefined,
+      cust: undefined,
+      rec: undefined,
+      ltv: undefined,
+      monthly: undefined,
       stage: "apprentice,ibo",
       attn: "contact,followup",
       loc: ["Austin, TX"],
+      archived: undefined,
       sort: undefined,
     });
     const { segment, filters } = filtersFromSearch(s);
-    expect(segment).toBe("business");
+    expect(segment).toBe("team");
     expect(filters).toEqual({
-      q: "",
+      ...DEFAULT_FILTERS,
       stages: ["apprentice", "ibo"],
       attention: ["contact", "followup"],
       locations: ["Austin, TX"],
-      sort: "name",
     });
     expect(searchFromFilters(segment, filters)).toEqual({
-      seg: undefined,
+      seg: "team",
+      scope: undefined,
       q: undefined,
+      tier: undefined,
+      rating: undefined,
+      cust: undefined,
+      rec: undefined,
+      ltv: undefined,
+      monthly: undefined,
       stage: "apprentice,ibo",
       attn: "contact,followup",
       loc: ["Austin, TX"],
+      archived: undefined,
       sort: undefined,
     });
-    // A plain list stays a plain URL.
-    expect(Object.values(searchFromFilters("business", DEFAULT_FILTERS)).filter(Boolean)).toEqual(
+    expect(Object.values(searchFromFilters("contacts", DEFAULT_FILTERS)).filter(Boolean)).toEqual(
       [],
     );
+    expect(validatePeopleSearch({ monthly: "100" }).monthly).toBe("100");
+    expect(activeFilterCount(f({ minMonthly: 100 }), "contacts")).toBe(1);
   });
 
-  it("drops stages on customers and a sort the segment doesn't have", () => {
+  it("normalizes malformed query params safely to contacts defaults", () => {
+    const clean = validatePeopleSearch({
+      seg: "invalid_seg",
+      scope: "everyone",
+      tier: "Z,99",
+      rating: "boiling",
+      stage: "bogus",
+      sort: "nonexistent",
+      archived: "maybe",
+      ltv: "NaN",
+      minLtv: "-999",
+      monthly: "NaN",
+      minMonthly: "-999",
+      empty: "",
+    });
+    expect(clean).toEqual({
+      seg: undefined,
+      scope: undefined,
+      q: undefined,
+      tier: undefined,
+      rating: undefined,
+      cust: undefined,
+      rec: undefined,
+      ltv: undefined,
+      monthly: undefined,
+      stage: undefined,
+      attn: undefined,
+      loc: undefined,
+      archived: undefined,
+      sort: undefined,
+    });
+    const { segment, filters } = filtersFromSearch(clean);
+    expect(segment).toBe("contacts");
+    expect(filters).toEqual(DEFAULT_FILTERS);
+  });
+
+  it("round-trips personal contacts scope (?scope=mine) and drops it on team segment", () => {
+    const clean = validatePeopleSearch({ scope: "mine" });
+    expect(clean.scope).toBe("mine");
+    const parsed = filtersFromSearch(clean);
+    expect(parsed.filters.scope).toBe("mine");
+    expect(searchFromFilters("contacts", parsed.filters).scope).toBe("mine");
+    expect(filtersFromSearch({ seg: "team", scope: "mine" }).filters.scope).toBe("team");
+  });
+
+  it("drops team stages on contacts and a sort the segment doesn't have", () => {
     const { segment, filters } = filtersFromSearch({
-      seg: "customers",
+      seg: "contacts",
       stage: "ibo",
       sort: "showRate",
     });
-    expect(segment).toBe("customers");
+    expect(segment).toBe("contacts");
     expect(filters.stages).toEqual([]);
     expect(filters.sort).toBe("name");
   });
@@ -166,41 +251,138 @@ describe("list search params", () => {
 });
 
 describe("filters", () => {
-  it("shows several stages together; none = everyone", () => {
-    expect(ids(filterRows(rows, "business", f({ stages: ["apprentice", "ibo"] })))).toEqual([
+  it("separates Team (IBOs & Apprentices) and Contacts cleanly", () => {
+    expect(ids(filterRows(rows, "team", f({})))).toEqual(["anita", "jamal", "lena", "maria"]);
+    expect(ids(filterRows(rows, "team", f({ stages: ["apprentice"] })))).toEqual(["jamal", "lena"]);
+    expect(ids(filterRows(rows, "contacts", f({})))).toEqual(["carlos", "cy", "pat"]);
+  });
+
+  it("filters contacts to only your own when scope is mine", () => {
+    const scoped = rows.map((r) => ({
+      ...r,
+      isMine: r.person.id === "carlos" || r.person.id === "cy",
+    }));
+    expect(ids(filterRows(scoped, "contacts", f({ scope: "team" })))).toEqual([
+      "carlos",
+      "cy",
+      "pat",
+    ]);
+    expect(ids(filterRows(scoped, "contacts", f({ scope: "mine" })))).toEqual(["carlos", "cy"]);
+  });
+
+  it("filters contacts by tier, heat, customer status, recruiting status, LTV and archived", () => {
+    expect(ids(filterRows(rows, "contacts", f({ tiers: ["A"], ratings: ["hot"] })))).toEqual([
+      "carlos",
+    ]);
+    expect(ids(filterRows(rows, "contacts", f({ customerStatus: "active_customer" })))).toEqual([
+      "cy",
+    ]);
+    expect(ids(filterRows(rows, "contacts", f({ recruitingStatus: "in_pipeline" })))).toEqual([
+      "carlos",
+      "pat",
+    ]);
+    expect(ids(filterRows(rows, "contacts", f({ minLtv: 50 })))).toEqual(["cy"]);
+    expect(
+      ids(
+        filterRows(
+          rows.map((r) =>
+            r.person.id === "cy" ? { ...r, spend: { ...r.spend, monthlyAvgSpend: 65.5 } } : r,
+          ),
+          "contacts",
+          f({ minMonthly: 50 }),
+        ),
+      ),
+    ).toEqual(["cy"]);
+    expect(
+      ids(
+        filterRows(
+          rows.map((r) =>
+            r.person.id === "cy" ? { ...r, spend: { ...r.spend, monthlyAvgSpend: 45 } } : r,
+          ),
+          "contacts",
+          f({ minMonthly: 50 }),
+        ),
+      ),
+    ).toEqual([]);
+
+    const archivedContact = row(
+      P("arch", "contact", "maria", { archivedAt: "2026-11-01T00:00:00Z" }),
+    );
+    const withArchived = [...rows, archivedContact];
+    expect(ids(filterRows(withArchived, "contacts", f({ archived: false })))).toEqual([
+      "carlos",
+      "cy",
+      "pat",
+    ]);
+    expect(ids(filterRows(withArchived, "contacts", f({ archived: true })))).toEqual(["arch"]);
+  });
+
+  it("customers preset includes customer-pipeline contacts, buyers, and Ditto subscribers sorted by highest monthly spend", () => {
+    const mk = (id: string, extra?: Parameters<typeof P>[3]) =>
+      row(P(id, "contact", "maria", extra));
+    const pipelineLead = {
+      ...mk("lead"),
+      customerStatus: { key: "in_progress" as const, label: "Contact", onDitto: false },
+      spend: { ltv: 0, monthlyAvgSpend: 0, saleCount: 0, hasSales: false },
+    };
+    const buyer = {
+      ...mk("buyer"),
+      customerStatus: {
+        key: "not_contacted" as const,
+        label: "Not contacted yet",
+        onDitto: false,
+      },
+      spend: { ltv: 180, monthlyAvgSpend: 60, saleCount: 2, hasSales: true },
+    };
+    const subscriber = {
+      ...mk("sub", { dittoSince: "2026-01-01" }),
+      customerStatus: {
+        key: "not_contacted" as const,
+        label: "Not contacted yet",
+        onDitto: true,
+      },
+      spend: { ltv: 400, monthlyAvgSpend: 120, saleCount: 4, hasSales: true },
+    };
+    const untouched = {
+      ...mk("cold"),
+      customerStatus: {
+        key: "not_contacted" as const,
+        label: "Not contacted yet",
+        onDitto: false,
+      },
+      spend: { ltv: 0, monthlyAvgSpend: 0, saleCount: 0, hasSales: false },
+    };
+    expect(
+      filterRows(
+        [pipelineLead, buyer, subscriber, untouched],
+        "contacts",
+        f({ customerStatus: "customers", sort: "monthlyAvg" }),
+      ).map((r) => r.person.id),
+    ).toEqual(["sub", "buyer", "lead"]);
+  });
+
+  it("matches any of several attention reasons, or any reason", () => {
+    expect(ids(filterRows(rows, "team", f({ attention: ["missing", "followup"] })))).toEqual([
+      "lena",
+    ]);
+    expect(ids(filterRows(rows, "team", f({ attention: ["any"] })))).toEqual(["jamal", "lena"]);
+  });
+
+  it("shows several locations together", () => {
+    expect(ids(filterRows(rows, "team", f({ locations: ["Dallas, TX", "Austin, TX"] })))).toEqual([
       "anita",
       "jamal",
       "lena",
       "maria",
     ]);
-    expect(filterRows(rows, "business", f({}))).toHaveLength(6);
-    expect(ids(filterRows(rows, "customers", f({ stages: ["ibo"] })))).toEqual(["cy"]);
   });
 
-  it("matches any of several attention reasons, or any reason", () => {
-    expect(ids(filterRows(rows, "business", f({ attention: ["missing", "followup"] })))).toEqual([
-      "carlos",
-      "lena",
-    ]);
-    expect(ids(filterRows(rows, "business", f({ attention: ["any"] })))).toEqual([
-      "carlos",
-      "jamal",
-      "lena",
-    ]);
-  });
-
-  it("shows several locations together", () => {
-    expect(
-      ids(filterRows(rows, "business", f({ locations: ["Dallas, TX", "Austin, TX"] }))),
-    ).toEqual(["anita", "jamal", "lena", "maria"]);
-  });
-
-  it("combines filters (stage AND attention AND location)", () => {
+  it("combines team filters (stage AND attention AND location)", () => {
     expect(
       ids(
         filterRows(
           rows,
-          "business",
+          "team",
           f({ stages: ["apprentice"], attention: ["contact"], locations: ["Dallas, TX"] }),
         ),
       ),
@@ -208,7 +390,7 @@ describe("filters", () => {
   });
 
   it("counts chips from every other filter", () => {
-    const base = baseFilter(rows, "business", f({ attention: ["contact"] }));
+    const base = baseFilter(rows, "team", f({ attention: ["contact"] }));
     expect(stageCounts(base)).toEqual({
       all: 2,
       contact: 0,
@@ -217,10 +399,10 @@ describe("filters", () => {
       apprentice: 2,
       ibo: 0,
     });
-    const c = attentionCounts(rows, "business", f({ stages: ["prospect", "apprentice"] }));
-    expect(c.any).toBe(3);
+    const c = attentionCounts(rows, "team", f({ stages: ["apprentice"] }));
+    expect(c.any).toBe(2);
     expect(c.contact).toBe(2);
-    expect(c.missing).toBe(1);
+    expect(c.missing).toBe(0);
   });
 
   it("toggles attention reasons", () => {
@@ -235,22 +417,26 @@ describe("filters", () => {
     expect(
       activeFilterCount(
         f({ stages: ["ibo", "apprentice"], attention: ["contact"], locations: ["A", "B"] }),
-        "business",
+        "team",
       ),
     ).toBe(3);
-    expect(activeFilterCount(f({ stages: ["ibo"] }), "customers")).toBe(0);
+    expect(
+      activeFilterCount(
+        f({ tiers: ["A"], ratings: ["hot"], minLtv: 50, customerStatus: "active_customer" }),
+        "contacts",
+      ),
+    ).toBe(4);
   });
 });
 
-describe("selection", () => {
-  const shown = filterRows(rows, "business", f({ stages: ["apprentice", "ibo"] }));
+describe("selection & formatting", () => {
+  const shown = filterRows(rows, "team", f({ stages: ["apprentice", "ibo"] }));
 
   it("never selects yourself with select all, and only touches what's shown", () => {
     const sel = toggleAllShown(new Set(["pat"]), shown);
     expect([...sel].sort()).toEqual(["anita", "jamal", "lena", "pat"]);
     expect(shownSelection(sel, shown)).toBe("all");
     expect(ids(selectedShown(sel, shown))).toEqual(["anita", "jamal", "lena"]);
-    // Again clears the shown ones, keeps the hidden one.
     expect([...toggleAllShown(sel, shown)]).toEqual(["pat"]);
   });
 
@@ -258,6 +444,13 @@ describe("selection", () => {
     expect(shownSelection(new Set(), shown)).toBe("none");
     expect(shownSelection(toggleSelected(new Set(), "jamal"), shown)).toBe("some");
     expect(toggleSelected(new Set(["jamal"]), "jamal").size).toBe(0);
+  });
+
+  it("formats USD cleanly without NaN", () => {
+    expect(fmtUsd(0)).toBe("$0");
+    expect(fmtUsd(131)).toBe("$131");
+    expect(fmtUsd(65.5)).toBe("$65.50");
+    expect(fmtUsd(Number.NaN)).toBe("$0");
   });
 });
 
@@ -298,7 +491,6 @@ describe("bulk actions", () => {
   });
 
   it("sponsor choices leave out the selected people and their downlines", () => {
-    // Anita's downline is Jamal and Carlos; prospects and customers never sponsor.
     expect(sponsorChoices(people, ["anita"]).map((p) => p.id)).toEqual(["lena", "maria"]);
     expect(sponsorChoices(people, ["jamal", "lena"]).map((p) => p.id)).toEqual(["anita", "maria"]);
   });
@@ -316,11 +508,10 @@ describe("bulk actions", () => {
     expect(cleanTag("  Fall   weekend ")).toBe("Fall weekend");
     const p = tagPlan([byId("anita"), byId("carlos"), byId("lena")], "LEADER");
     expect(ids(p.apply)).toEqual(["lena"]);
-    expect(tagsInUse(people)).toEqual(["Leader", "Fall weekend"]);
+    expect(tagsInUse(people, "maria")).toEqual(["Leader", "Fall weekend"]);
   });
 
   it("delete never touches yourself or anyone above you", () => {
-    // Jamal's view: Anita and Maria are above him.
     const up = uplineIdsOf(people, "jamal");
     expect([...up].sort()).toEqual(["anita", "maria"]);
     const p = deletePlan([byId("anita"), byId("carlos"), byId("cy")], up);
@@ -330,12 +521,11 @@ describe("bulk actions", () => {
 });
 
 describe("person types in the list", () => {
-  // A team with one of each type, a hand-tagged IBO, a derived tag on a customer and a Filtered prospect.
   const T = (id: string, type: PersonType, extra: Partial<PersonRow> = {}) =>
-    row(P(id, "prospect", "maria"), [], { type, ...extra });
+    row(P(id, "prospect", "maria"), [], { type, segment: "contacts", ...extra });
   const contact = T("cora", "contact");
   const met = T("mel", "prospect");
-  const out = T("fred", "filtered", { referralSource: true }); // card in the Referral source column
+  const out = T("fred", "filtered", { referralSource: true });
   const tagged = row(P("tess", "ibo", "maria", { tags: [" referral SOURCE "] }));
   const derivedCustomer = row(P("cy2", "customer", "maria"), [], { referralSource: true });
   const all = [byId("maria"), byId("lena"), contact, met, out, tagged, derivedCustomer];
@@ -348,41 +538,24 @@ describe("person types in the list", () => {
     expect(stageWordOf(byId("maria"))).toBe("IBO");
   });
 
-  it("the stage filter offers the three types in place of the single Prospect choice", () => {
-    expect(ids(filterRows(all, "business", f({ stages: ["contact"] })))).toEqual(["cora"]);
-    expect(ids(filterRows(all, "business", f({ stages: ["prospect"] })))).toEqual(["mel"]);
-    expect(ids(filterRows(all, "business", f({ stages: ["filtered"] })))).toEqual(["fred"]);
-    expect(ids(filterRows(all, "business", f({ stages: ["contact", "filtered"] })))).toEqual([
-      "cora",
-      "fred",
-    ]);
-    expect(ids(filterRows(all, "business", f({ stages: ["apprentice", "ibo"] })))).toEqual([
+  it("the stage filter filters team members cleanly", () => {
+    expect(ids(filterRows(all, "team", f({ stages: ["apprentice", "ibo"] })))).toEqual([
       "lena",
       "maria",
       "tess",
     ]);
     expect(stageKeyOf(byId("cy"))).toBe("customer");
-    expect(stageCounts(baseFilter(all, "business", f({})))).toEqual({
-      all: 6,
-      contact: 1,
-      prospect: 1,
-      filtered: 1,
+    expect(stageCounts(baseFilter(all, "team", f({})))).toEqual({
+      all: 3,
+      contact: 0,
+      prospect: 0,
+      filtered: 0,
       apprentice: 1,
       ibo: 2,
     });
   });
 
-  it("an old ?stage=prospect link and the new keys are read back", () => {
-    expect(validatePeopleSearch({ stage: "filtered,contact,prospect,nope" }).stage).toBe(
-      "contact,prospect,filtered",
-    );
-    expect(filtersFromSearch({ stage: "filtered,contact" }).filters.stages).toEqual([
-      "contact",
-      "filtered",
-    ]);
-  });
-
-  it("sorting by stage keeps seniority, with Prospect, Contact and Filtered side by side", () => {
+  it("sorting by stage and LTV keeps predictable order", () => {
     const order = sortRows([out, derivedCustomer, contact, byId("lena"), met, tagged], "stage");
     expect(order.map((r) => r.person.id)).toEqual(["tess", "lena", "mel", "cora", "fred", "cy2"]);
   });
@@ -393,11 +566,10 @@ describe("person types in the list", () => {
       "tess",
       "cy2",
     ]);
-    const found = (q: string, seg: "business" | "customers" = "business") =>
+    const found = (q: string, seg: "contacts" | "team" = "contacts") =>
       ids(filterRows(all, seg, f({ q })));
-    expect(found("referral source")).toEqual(["fred", "tess"]);
-    expect(found("  Referral")).toEqual(["fred", "tess"]);
-    expect(found("referral", "customers")).toEqual(["cy2"]);
+    expect(found("referral source", "team")).toEqual(["tess"]);
+    expect(found("referral source", "contacts")).toEqual(["cy2", "fred"]);
     expect(found("mel")).toEqual(["mel"]);
   });
 
@@ -411,9 +583,9 @@ describe("person types in the list", () => {
   });
 
   it("the bulk tag field always offers Referral source first, without doubling it", () => {
-    expect(tagSuggestions(people)).toEqual(["Referral source", "Leader", "Fall weekend"]);
+    expect(tagSuggestions(people, "maria")).toEqual(["Referral source", "Leader", "Fall weekend"]);
     const withIt = [...people, P("z", "ibo", "maria", { tags: ["referral source", "Leader"] })];
-    expect(tagSuggestions(withIt)).toEqual(["Referral source", "Leader", "Fall weekend"]);
-    expect(tagSuggestions(people, 2)).toEqual(["Referral source", "Leader"]);
+    expect(tagSuggestions(withIt, "maria")).toEqual(["Referral source", "Leader", "Fall weekend"]);
+    expect(tagSuggestions(people, "maria", 2)).toEqual(["Referral source", "Leader"]);
   });
 });

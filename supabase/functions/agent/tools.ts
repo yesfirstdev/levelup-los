@@ -11,15 +11,16 @@
  * The SQL text lives here as constants; nothing a caller sends ever becomes SQL.
  */
 
+import type { Access } from "./db.ts";
 import { icsFromData, type IcsData } from "./ics.ts";
 
 export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
 interface FieldSpec {
   /** `date`: a calendar date "YYYY-MM-DD"; `time`: a wall-clock time "HH:MM" (24 hours, no zone); `timestamp`: an ISO 8601 time WITH an offset or Z. */
-  type: "string" | "integer" | "boolean" | "date" | "timestamp" | "time";
+  type: "string" | "integer" | "number" | "boolean" | "date" | "timestamp" | "time";
   description: string;
-  /** string: length in characters; integer: value */
+  /** string: length in characters; integer/number: numeric value */
   min?: number;
   max?: number;
   default?: number | boolean;
@@ -31,8 +32,10 @@ interface FieldSpec {
 export interface ToolDef {
   name: string;
   description: string;
-  /** Changes data: needs a connection with write access. */
-  write: boolean;
+  /** Required connection access tier. */
+  access: Access;
+  /** True for destructive/irreversible or archive/undo tools (emitted as MCP destructiveHint). */
+  destructive?: boolean;
   properties: Record<string, FieldSpec>;
   /** `select public.agent_<name>($1…) as r`, with explicit casts. */
   sql: string;
@@ -44,8 +47,40 @@ export interface ToolDef {
   format?: (raw: unknown, now: Date) => unknown;
 }
 
-const PATCH_FIELDS = ["name", "phone", "email", "location", "notes"] as const;
+const PATCH_FIELDS = [
+  "name",
+  "phone",
+  "email",
+  "location",
+  "notes",
+  "list_tier",
+  "rating",
+  "how_known",
+] as const;
+const CUSTOMER_PATCH_FIELDS = [
+  "full_name",
+  "phone",
+  "email",
+  "location",
+  "notes",
+  "list_tier",
+  "rating",
+  "how_known",
+] as const;
 const PROFILE_FIELDS = ["full_name", "phone", "email", "location"] as const;
+const SALE_PATCH_FIELDS = ["product", "amount", "pv", "date"] as const;
+const EVENT_PATCH_FIELDS = [
+  "name",
+  "date",
+  "end_date",
+  "location",
+  "category_id",
+  "format",
+  "start_time",
+  "end_time",
+  "notes",
+  "ticket_url",
+] as const;
 
 /** Contact fields in the terms of vCard (RFC 6350): said once, in every description that has them. */
 const VCARD =
@@ -137,7 +172,7 @@ const CARD_TOOLS: readonly ToolDef[] = [
       "Arguments: board (recruiting, customer or all), person_id (one card: a prospect, a name on the customer board, or the customer it became), mine_only (default true: the cards the connected person owns; false adds their team's, never another line's), has_open_tasks, due_from and due_until (YYYY-MM-DD, inclusive, on next_due), overdue (an open task is due before the team's now; a task with no time is due at the end of its day), search (the person's name), limit (default 50, at most 200), offset.",
       "Result: {total, limit, offset, timezone (the team's IANA zone), cards, note}. Each card: board, person {id, full_name}, customer_id (a customer-board name that became a customer), owner {id, full_name}, column {id, name}, tasks_done, tasks_total, next_due (a date, or a local date-time in `timezone` beside it; absent when no open task has a due date), assignees (of open tasks), notes_count. Ordered by next_due, then name. `note` is present only when the list is empty or past its end and says why and what to use. Use get_card for one card's tasks and notes.",
     ].join(" "),
-    write: false,
+    access: "read",
     properties: {
       board: BOARD_FIELD(true),
       person_id: { type: "string", description: "Only this card.", min: 1, max: 100 },
@@ -201,7 +236,7 @@ const CARD_TOOLS: readonly ToolDef[] = [
       "The card as list_cards shows it, plus tasks and notes [{id, author {id, full_name}, body, created_at}]. A card the connected person cannot see gets the same refusal as one that does not exist.",
       BOARD_ID,
     ].join(" "),
-    write: false,
+    access: "read",
     properties: {
       person_id: {
         type: "string",
@@ -223,7 +258,7 @@ const CARD_TOOLS: readonly ToolDef[] = [
       "Arguments: status (open default, done, all), assigned (me default: assigned to the connected person, or unassigned on cards they own; team: assigned to people in their downline, or unassigned on those people's cards; all: both), person_id (one card), due_from and due_until (YYYY-MM-DD, inclusive), overdue (open and due before the team's now; a task with no time is due at the end of its day), changed_since (ISO 8601 with an offset: only tasks changed after it; a deleted task is not reported), limit (default 50, at most 200), offset.",
       "Result: {total, limit, offset, timezone (the team's IANA zone), tasks, note}; dated tasks first by due date and time, then the undated. `note` is present only when the list is empty or past its end and says why and what to use (add_card_task).",
     ].join(" "),
-    write: false,
+    access: "read",
     properties: {
       status: {
         type: "string",
@@ -285,7 +320,7 @@ const CARD_TOOLS: readonly ToolDef[] = [
       "due_time is the team's wall-clock time (the team's timezone, not yours) and needs a due_date. assignee_id may only be the card's owner or the connected person; leave it out for the owner. Result: the card as get_card shows it (without notes) plus `task`, the new one. Not deduplicated: adding the same title twice makes two tasks.",
       BOARD_ID,
     ].join(" "),
-    write: true,
+    access: "write",
     properties: {
       person_id: {
         type: "string",
@@ -334,7 +369,7 @@ const CARD_TOOLS: readonly ToolDef[] = [
       VTODO,
       "assignee_id may only be the card's owner or the connected person. Result: the card as get_card shows it (without notes), whose `tasks` include the changed task, and a `note` when nothing changed.",
     ].join(" "),
-    write: true,
+    access: "write",
     requireOneOf: ["title", "due_date", "due_time", "assignee_id"],
     properties: {
       task_id: {
@@ -378,7 +413,7 @@ const CARD_TOOLS: readonly ToolDef[] = [
       VTODO,
       "Result: the card as get_card shows it (without notes) plus `task`.",
     ].join(" "),
-    write: true,
+    access: "write",
     properties: {
       task_id: {
         type: "string",
@@ -397,14 +432,34 @@ const CARD_TOOLS: readonly ToolDef[] = [
     params: (a) => [a.task_id, a.done ?? true],
   },
   {
+    name: "delete_card_task",
+    description: [
+      "Remove a task from a pipeline card (requires delete access, and an active downline grant if on a downline card). Also removes its assignment inbox notification.",
+      "Result: {deleted: true, id, card {board, person}}.",
+    ].join(" "),
+    access: "delete",
+    destructive: true,
+    properties: {
+      task_id: {
+        type: "string",
+        description: "The task's id (from get_card or list_card_tasks).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_delete_card_task($1::text) as r",
+    params: (a) => [a.task_id],
+  },
+  {
     name: "add_card_note",
     description: [
-      "Add a note to a pipeline card's running log, stamped with the time and the connected person as author. Notes are never edited or deleted through this connector.",
+      "Add a note to a pipeline card's running log, stamped with the time and the connected person as author. Use delete_card_note (with delete access) to remove your own note.",
       CARD_WORDS,
       "Result: {card, note {id, author, body, created_at}, notes_count}.",
       BOARD_ID,
     ].join(" "),
-    write: true,
+    access: "write",
     properties: {
       person_id: {
         type: "string",
@@ -425,14 +480,32 @@ const CARD_TOOLS: readonly ToolDef[] = [
     sql: "select public.agent_add_card_note($1::text, $2::text, $3::text) as r",
     params: (a) => [a.person_id, a.body, a.board ?? "recruiting"],
   },
+  {
+    name: "delete_card_note",
+    description:
+      "Remove one of your own notes from a pipeline card (requires delete access; another author's note can never be deleted, even with a downline grant). Result: {deleted: true, id, card {board, person}}.",
+    access: "delete",
+    destructive: true,
+    properties: {
+      note_id: {
+        type: "string",
+        description: "The note's id (from get_card).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_delete_card_note($1::text) as r",
+    params: (a) => [a.note_id],
+  },
 ];
 
 export const TOOLS: readonly ToolDef[] = [
   {
     name: "whoami",
     description:
-      "Who the connected person is: their name, stage and role, their team, today's date for the team, what this connection may do (access: read or write), `can` (the tool names this connection may call) and `team_size` (how many registered people are in their downline, the count list_team lists) and `open_tasks` (open card tasks assigned to them, or unassigned on cards they own: something to do). Call it first.",
-    write: false,
+      "Who the connected person is: their name, stage and role, their team, today's date for the team, what this connection may do (access: read, write or delete; plus downline_write_until / downline_write_active), `can` (the tool names this connection may call) and `team_size` (how many registered people are in their downline, the count list_team lists) and `open_tasks` (open card tasks assigned to them, or unassigned on cards they own: something to do). Call it first.",
+    access: "read",
     properties: {},
     sql: "select public.agent_whoami() as r",
     params: () => [],
@@ -440,12 +513,12 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "list_prospects",
     description: [
-      "List the connected person's prospects: people who are not registered yet, their own and their downline's. The registered team (apprentices and IBOs under them) is in list_team, and customers are in list_customers.",
+      "List the connected person's active (unarchived) prospects: people who are not registered yet, their own and their downline's. The registered team (apprentices and IBOs under them) is in list_team, customers are in list_customers, and archived contacts are in list_archived_contacts.",
       VCARD,
-      "Each prospect: id, full_name, phone, email, location, notes, sponsor_id and sponsor_name (whose prospect it is: the connected person, or a member of their downline).",
+      "Each prospect: id, full_name, phone, email, location, notes, sponsor_id, sponsor_name, and when set list_tier (A/B/C), rating (hot/warm/cold) and how_known.",
       "Result: {total (all matches), limit, offset, prospects, note}; ordered by name. `note` is present only when the list is empty and says why and what to do (use add_prospect to add one).",
     ].join(" "),
-    write: false,
+    access: "read",
     properties: LIST_FIELDS("prospects"),
     sql: "select public.agent_list_prospects($1::int, $2::text, $3::int) as r",
     params: (a) => [a.limit ?? 50, a.search ?? null, a.offset ?? 0],
@@ -458,7 +531,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Each person: id, full_name, stage (apprentice or ibo: the effective stage, so an apprentice past their first contract year is an ibo), sponsor_id, sponsor_name (null when the connected person cannot see the sponsor), level (1 = sponsored by the connected person, 2 = their downline's, and so on), phone, email, location and business_start_date (YYYY-MM-DD, ISO 8601).",
       "Result: {total (all matches), limit, offset, team, note}; ordered by level, then name. `note` is present only when the list is empty and says why (for example: You have no registered team members under you yet).",
     ].join(" "),
-    write: false,
+    access: "read",
     properties: LIST_FIELDS("team members"),
     sql: "select public.agent_list_team($1::text, $2::int, $3::int) as r",
     params: (a) => [a.search ?? null, a.limit ?? 50, a.offset ?? 0],
@@ -466,12 +539,12 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "list_customers",
     description: [
-      "List the connected person's customers. Customers are private to their owner: the app and the database show a person only their own, a leader included, so this is the connected person's own customers; mine_only=false asks for every customer they can see, which is the same list.",
+      "List active (unarchived) customers. Customers are private to their owner by default; when a downline enables editing/viewing contacts, mine_only=false adds visible downline customers.",
       VCARD,
-      "Each customer: id, full_name, phone, email, location, owner_id and owner_name.",
+      "Each customer: id, full_name, phone, email, location, owner_id, owner_name, and when set list_tier, rating and how_known.",
       "Result: {total (all matches), limit, offset, customers, note}; ordered by name. `note` is present only when the list is empty and says why.",
     ].join(" "),
-    write: false,
+    access: "read",
     properties: {
       mine_only: {
         type: "boolean",
@@ -484,14 +557,25 @@ export const TOOLS: readonly ToolDef[] = [
     params: (a) => [a.mine_only ?? true, a.search ?? null, a.limit ?? 50, a.offset ?? 0],
   },
   {
+    name: "list_archived_contacts",
+    description: [
+      "List visible archived contacts (contacts, prospects, or customers removed from active boards via archive_contact / delete_contact; historical sales and PV remain intact).",
+      "Result: {total, limit, offset, contacts [{id, full_name, kind, phone, email, location, list_tier, rating, how_known, owner_id, owner_name, archived_at}], note?}. Use restore_contact to return one to active lists.",
+    ].join(" "),
+    access: "read",
+    properties: LIST_FIELDS("archived contacts"),
+    sql: "select public.agent_list_archived_contacts($1::text, $2::int, $3::int) as r",
+    params: (a) => [a.search ?? null, a.limit ?? 50, a.offset ?? 0],
+  },
+  {
     name: "get_person",
     description: [
-      "One person the connected person can see, by id (from list_team, list_prospects or list_customers; their own id is in whoami).",
+      "One person the connected person can see, by id (from list_team, list_prospects, list_customers or list_archived_contacts; their own id is in whoami).",
       VCARD,
-      "Result: id, kind (self, team, prospect or customer), full_name, phone, email, location, notes; for self and team also stage (the effective stage) and business_start_date (YYYY-MM-DD); for a team member their level below the connected person (as in list_team); sponsor {id, name} (a customer has owner {id, name} instead), null when the connected person cannot see that person.",
+      "Result: id, kind (self, team, contact, prospect or customer), full_name, phone, email, location, notes, list_tier, rating, how_known, archived_at (if archived); for self and team also stage (the effective stage) and business_start_date (YYYY-MM-DD); for a team member their level below the connected person (as in list_team); sponsor {id, name} (a customer has owner {id, name} instead), null when the connected person cannot see that person.",
       "A person they cannot see, and an id that does not exist, get the same refusal.",
     ].join(" "),
-    write: false,
+    access: "read",
     properties: {
       id: {
         type: "string",
@@ -507,8 +591,8 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "add_prospect",
     description:
-      "Add a prospect under the connected person. Only a name and an optional phone number; use update_prospect to add more details afterwards.",
-    write: true,
+      "Add a prospect under the connected person with name, optional phone, list_tier (A/B/C), rating (hot/warm/cold), and how_known. Use update_prospect for email, location or notes.",
+    access: "write",
     properties: {
       name: {
         type: "string",
@@ -517,16 +601,40 @@ export const TOOLS: readonly ToolDef[] = [
         max: 120,
         required: true,
       },
-      phone: { type: "string", description: "Phone number (optional).", max: 40 },
+      phone: { type: "string", description: "Phone number (optional).", max: 40, nullable: true },
+      list_tier: {
+        type: "string",
+        description: "Relationship tier: A, B, or C (optional).",
+        enum: ["A", "B", "C"],
+        nullable: true,
+      },
+      rating: {
+        type: "string",
+        description: "Interest temperature: hot, warm, or cold (optional).",
+        enum: ["hot", "warm", "cold"],
+        nullable: true,
+      },
+      how_known: {
+        type: "string",
+        description: "How you know this person (optional, max 200 characters).",
+        max: 200,
+        nullable: true,
+      },
     },
-    sql: "select public.agent_add_prospect($1::text, $2::text) as r",
-    params: (a) => [a.name, a.phone ?? null],
+    sql: "select public.agent_add_prospect($1::text, $2::text, $3::text, $4::text, $5::text) as r",
+    params: (a) => [
+      a.name,
+      a.phone ?? null,
+      a.list_tier ?? null,
+      a.rating ?? null,
+      a.how_known ?? null,
+    ],
   },
   {
     name: "update_prospect",
     description:
-      "Change a prospect's name, phone, email, location or notes. Send the id and only the fields to change; null clears a field (not the name). Nothing else about a person can be changed through this connector, and a field outside that list is refused.",
-    write: true,
+      "Change a visible active prospect's name, phone, email, location, notes, list_tier, rating or how_known (requires an active downline grant for downline contacts). Send the id and only the fields to change; null clears a field (not the name). Nothing else about a person can be changed through this connector, and a field outside that list is refused.",
+    access: "write",
     requireOneOf: PATCH_FIELDS,
     properties: {
       id: {
@@ -561,6 +669,24 @@ export const TOOLS: readonly ToolDef[] = [
         max: 4000,
         nullable: true,
       },
+      list_tier: {
+        type: "string",
+        description: "Relationship tier (A, B, or C), or null to clear.",
+        enum: ["A", "B", "C"],
+        nullable: true,
+      },
+      rating: {
+        type: "string",
+        description: "Interest temperature (hot, warm, or cold), or null to clear.",
+        enum: ["hot", "warm", "cold"],
+        nullable: true,
+      },
+      how_known: {
+        type: "string",
+        description: "How you know this person (max 200 characters), or null to clear.",
+        max: 200,
+        nullable: true,
+      },
     },
     sql: "select public.agent_update_prospect($1::text, $2::text::jsonb) as r", // ::text::jsonb: postgres.js double-encodes a string bound as jsonb
     params: (a) => {
@@ -568,6 +694,66 @@ export const TOOLS: readonly ToolDef[] = [
       for (const k of PATCH_FIELDS) if (k in a) patch[k] = a[k];
       return [a.id, JSON.stringify(patch)];
     },
+  },
+  {
+    name: "archive_contact",
+    description: [
+      "Reversibly archive a Contact (contact, prospect, or customer), hiding them from active Contacts and both Pipelines while preserving all historical sales and PV (requires delete access; requires active downline grant + edit privacy on downline contacts).",
+      "Never archives registered team members (apprentices/IBOs), yourself, or contacts who have a team account login.",
+      "Use restore_contact to unarchive later. Result: {id, full_name, archived_at, archived_by}.",
+    ].join(" "),
+    access: "delete",
+    destructive: true,
+    properties: {
+      id: {
+        type: "string",
+        description: "The contact's id (from list_prospects, list_customers, or list_cards).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_archive_contact($1::text) as r",
+    params: (a) => [a.id],
+  },
+  {
+    name: "delete_contact",
+    description: [
+      "Reversibly remove/archive a Contact (alias of archive_contact: sets archived_at while preserving historical sales and PV; requires delete access).",
+      "Never deletes or archives registered team members (apprentices/IBOs), yourself, or contacts who have a team account login.",
+      "Result: {id, full_name, archived_at, archived_by}.",
+    ].join(" "),
+    access: "delete",
+    destructive: true,
+    properties: {
+      id: {
+        type: "string",
+        description: "The contact's id (from list_prospects, list_customers, or list_cards).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_delete_contact($1::text) as r",
+    params: (a) => [a.id],
+  },
+  {
+    name: "restore_contact",
+    description:
+      "Restore an archived contact (contact, prospect, or customer) back to active lists and pipelines (requires write or delete access, plus active downline grant on downline contacts). Result: {id, full_name, kind, restored: true}.",
+    access: "write",
+    destructive: false,
+    properties: {
+      id: {
+        type: "string",
+        description: "The archived contact's id (from list_archived_contacts).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_restore_contact($1::text) as r",
+    params: (a) => [a.id],
   },
   {
     name: "update_my_profile",
@@ -578,7 +764,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Nothing else about a person can be changed through this connector (stage, sponsor, IBO and LTD numbers, business start date, notes and the rest); such a field is refused by name and nothing changes.",
       "Result: the stored id, full_name, phone, email, location.",
     ].join(" "),
-    write: true,
+    access: "write",
     requireOneOf: PROFILE_FIELDS,
     properties: {
       full_name: { type: "string", description: "New full name.", min: 1, max: 120 },
@@ -611,7 +797,7 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "list_upcoming_events",
     description: LIST_EVENTS_DESCRIPTION,
-    write: false,
+    access: "read",
     properties: EVENT_WINDOW_PROPERTIES(true),
     sql: "select public.agent_list_upcoming_events($1::date, $2::date, $3::timestamptz) as r",
     params: (a) => [a.from ?? null, a.until ?? null, a.changed_since ?? null],
@@ -619,7 +805,7 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "export_events_ics",
     description: EXPORT_ICS_DESCRIPTION,
-    write: false,
+    access: "read",
     properties: EVENT_WINDOW_PROPERTIES(false),
     sql: "select public.agent_export_events_ics($1::date, $2::date) as r",
     params: (a) => [a.from ?? null, a.until ?? null],
@@ -629,7 +815,7 @@ export const TOOLS: readonly ToolDef[] = [
     name: "set_event_answer",
     description:
       "Set the connected person's own answer to an event: yes, no or maybe. It only ever sets their own answer, never anyone else's.",
-    write: true,
+    access: "write",
     properties: {
       event_id: {
         type: "string",
@@ -649,6 +835,145 @@ export const TOOLS: readonly ToolDef[] = [
     params: (a) => [a.event_id, a.answer],
   },
   {
+    name: "create_event",
+    description: [
+      "Create a team event (for the connected person's workspace). Returns {id, name, category_id, date, end_date, location, format, start_time, end_time, notes, ticket_url, created_by}.",
+      "Arguments: name and date (YYYY-MM-DD) required; optional end_date, location, category_id (defaults to first active workspace category), format (in_person, virtual, both; default in_person), start_time (HH:MM), end_time (HH:MM), notes, ticket_url.",
+    ].join(" "),
+    access: "write",
+    properties: {
+      name: {
+        type: "string",
+        description: "Event name, 1 to 200 characters.",
+        min: 1,
+        max: 200,
+        required: true,
+      },
+      date: {
+        type: "date",
+        description: "Event start date, YYYY-MM-DD.",
+        required: true,
+      },
+      end_date: {
+        type: "date",
+        description: "Optional last day of multi-day event, YYYY-MM-DD.",
+        nullable: true,
+      },
+      location: {
+        type: "string",
+        description: "Optional venue or location (max 200 characters).",
+        max: 200,
+        nullable: true,
+      },
+      category_id: {
+        type: "string",
+        description: "Optional active event category id for this workspace.",
+        min: 1,
+        max: 100,
+        nullable: true,
+      },
+      format: {
+        type: "string",
+        description: "in_person (default), virtual, or both.",
+        enum: ["in_person", "virtual", "both"],
+      },
+      start_time: {
+        type: "time",
+        description: "Optional wall-clock start time, HH:MM (24h).",
+        nullable: true,
+      },
+      end_time: {
+        type: "time",
+        description: "Optional wall-clock end time, HH:MM (24h, requires start_time).",
+        nullable: true,
+      },
+      notes: {
+        type: "string",
+        description: "Optional event notes (max 4000 characters).",
+        max: 4000,
+        nullable: true,
+      },
+      ticket_url: {
+        type: "string",
+        description: "Optional http(s) ticket or registration URL (max 2000 characters).",
+        max: 2000,
+        nullable: true,
+      },
+    },
+    sql: "select public.agent_create_event($1::text, $2::date, $3::date, $4::text, $5::text, $6::text, $7::time, $8::time, $9::text, $10::text) as r",
+    params: (a) => [
+      a.name,
+      a.date,
+      a.end_date ?? null,
+      a.location ?? null,
+      a.category_id ?? null,
+      a.format ?? "in_person",
+      a.start_time ?? null,
+      a.end_time ?? null,
+      a.notes ?? null,
+      a.ticket_url ?? null,
+    ],
+  },
+  {
+    name: "update_event",
+    description:
+      "Update an existing workspace event (only allowed for the organizer who created it, a moderator, or a team leader/deputy). Send event_id and at least one field to update.",
+    access: "write",
+    requireOneOf: EVENT_PATCH_FIELDS,
+    properties: {
+      event_id: {
+        type: "string",
+        description: "The event's id (from list_upcoming_events).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      name: { type: "string", description: "New event name.", min: 1, max: 200 },
+      date: { type: "date", description: "New date, YYYY-MM-DD." },
+      end_date: { type: "date", description: "New end date, YYYY-MM-DD, or null.", nullable: true },
+      location: { type: "string", description: "New location or null.", max: 200, nullable: true },
+      category_id: { type: "string", description: "Active event category id.", min: 1, max: 100 },
+      format: {
+        type: "string",
+        description: "in_person, virtual, or both.",
+        enum: ["in_person", "virtual", "both"],
+      },
+      start_time: { type: "time", description: "Start time HH:MM or null.", nullable: true },
+      end_time: { type: "time", description: "End time HH:MM or null.", nullable: true },
+      notes: { type: "string", description: "Event notes or null.", max: 4000, nullable: true },
+      ticket_url: {
+        type: "string",
+        description: "http(s) ticket URL or null.",
+        max: 2000,
+        nullable: true,
+      },
+    },
+    sql: "select public.agent_update_event($1::text, $2::text::jsonb) as r",
+    params: (a) => {
+      const patch: Record<string, Json> = {};
+      for (const k of EVENT_PATCH_FIELDS) if (k in a) patch[k] = a[k];
+      return [a.event_id, JSON.stringify(patch)];
+    },
+  },
+  {
+    name: "delete_event",
+    description:
+      "Delete a workspace event (requires delete access, and caller must be the organizer who created it, a moderator, or a team leader/deputy). Result: {deleted: true, id}.",
+    access: "delete",
+    destructive: true,
+    properties: {
+      event_id: {
+        type: "string",
+        description: "The event's id (from list_upcoming_events).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_delete_event($1::text) as r",
+    params: (a) => [a.event_id],
+  },
+  {
     name: "log_learning",
     description: [
       "Log ONE learning entry for the connected person (never for anyone else), as the app's Log learning form does. Dates are ISO 8601 (YYYY-MM-DD); there is no external standard for the rest.",
@@ -659,7 +984,7 @@ export const TOOLS: readonly ToolDef[] = [
       "date: default the team's today; not in the future, not before 2000-01-01.",
       "Result: the stored entry {id, kind, title, amount, unit, date, created_at}. It is not deduplicated: logging the same thing twice makes two entries, so do not retry a call that succeeded.",
     ].join(" "),
-    write: true,
+    access: "write",
     properties: {
       kind: {
         type: "string",
@@ -702,7 +1027,7 @@ export const TOOLS: readonly ToolDef[] = [
       "Arguments: from and until, both days inclusive (default the last 30 days, ending on the team's today; at most 367 days).",
       "Result: {from, until, truncated (true when more than 500 entries matched; the totals still count them all), entries, totals}. Each entry: id, kind, title, amount, unit (an entry stored without one shows the unit the app counts it in: pages for reading, episodes for a podcast), date. Each total: kind, unit, entries (how many), amount (their sum); minutes and pages are never added together, so a kind can have several totals.",
     ].join(" "),
-    write: false,
+    access: "read",
     properties: {
       from: { type: "date", description: "First day, YYYY-MM-DD (default 29 days before until)." },
       until: { type: "date", description: "Last day, YYYY-MM-DD (default the team's today)." },
@@ -710,7 +1035,534 @@ export const TOOLS: readonly ToolDef[] = [
     sql: "select public.agent_list_learning($1::date, $2::date) as r",
     params: (a) => [a.from ?? null, a.until ?? null],
   },
+  {
+    name: "delete_learning",
+    description:
+      "Delete one of the connected person's OWN learning entries (requires delete access; another person's learning entry can never be deleted, even with a downline grant). Result: {deleted: true, id}.",
+    access: "delete",
+    destructive: true,
+    properties: {
+      entry_id: {
+        type: "string",
+        description: "The learning entry's id (from list_learning).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_delete_learning($1::text) as r",
+    params: (a) => [a.entry_id],
+  },
   ...CARD_TOOLS,
+  {
+    name: "list_pipeline_columns",
+    description: [
+      "List the columns on the recruiting pipeline board that move_pipeline_card accepts, in board order, using the team's effective stage names.",
+      "Columns in the Registered band (Registered and any steps after it) are omitted: moving a prospect to Registered cannot be done through this connector and must be done in the app.",
+      "Arguments: person_id (optional: a prospect to inspect their sponsor's board, or a visible team member to inspect their board; leave out for the connected person's own board).",
+      "Result: {board: 'recruiting', owner {id, full_name}, columns [{id, name, band, kind}]}. Pass a column's `id` to move_pipeline_card.",
+    ].join(" "),
+    access: "read",
+    properties: {
+      person_id: {
+        type: "string",
+        description:
+          "Optional prospect or visible team member id to list that board's columns (default: the connected person's own board).",
+        min: 1,
+        max: 100,
+      },
+    },
+    sql: "select public.agent_list_pipeline_columns($1::text) as r",
+    params: (a) => [a.person_id ?? null],
+  },
+  {
+    name: "move_pipeline_card",
+    description: [
+      "Move a visible contact/prospect card on the recruiting board to another column short of Registered (or an outcome column such as not_now, referral_source, not_interested or do_not_contact), optionally setting revisit_at and revisit_note on outcome columns not_now, referral_source, or not_interested.",
+      "Never moves a prospect into Registered or any step after Registered (register them in the app), and never moves a registered team member.",
+      "Requires an active downline grant on downline cards. Use list_pipeline_columns first to get valid column ids. Result: the updated card plus `from_column` and `move_id`.",
+    ].join(" "),
+    access: "write",
+    properties: {
+      person_id: {
+        type: "string",
+        description: "The prospect/contact's id (from list_prospects or list_cards).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      to_column: {
+        type: "string",
+        description:
+          "Target column id from list_pipeline_columns (never registered or a step after it).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      revisit_at: {
+        type: "date",
+        description:
+          "Optional follow-up date (YYYY-MM-DD) for outcome columns not_now, referral_source, or not_interested.",
+        nullable: true,
+      },
+      revisit_note: {
+        type: "string",
+        description: "Optional revisit note (max 500 characters) for outcome columns.",
+        max: 500,
+        nullable: true,
+      },
+    },
+    sql: "select public.agent_move_pipeline_card($1::text, $2::text, $3::date, $4::text) as r",
+    params: (a) => [a.person_id, a.to_column, a.revisit_at ?? null, a.revisit_note ?? null],
+  },
+  {
+    name: "undo_pipeline_move",
+    description: [
+      "Undo a recent recruiting pipeline move you made within the last hour (must be the latest move on that card, requires delete access, and requires active downline grant on downline cards).",
+      "Never demotes or un-registers a registered team member (apprentice/IBO) or anyone with an account login.",
+      "Result: {undone: true, move_id, person_id, restored_column}.",
+    ].join(" "),
+    access: "delete",
+    destructive: true,
+    properties: {
+      move_id: {
+        type: "string",
+        description: "The move's id (returned as move_id from move_pipeline_card).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_undo_pipeline_move($1::text) as r",
+    params: (a) => [a.move_id],
+  },
+  {
+    name: "list_customer_columns",
+    description: [
+      "List the columns on the customer pipeline board that move_customer_card accepts, in board order, using the team's effective stage names.",
+      "Arguments: person_id (optional: a contact/customer to inspect their owner's board, or a visible team member to inspect their board; leave out for the connected person's own board).",
+      "Result: {board: 'customer', owner {id, full_name}, columns [{id, name, band, kind}]}. Pass a column's `id` to move_customer_card.",
+    ].join(" "),
+    access: "read",
+    properties: {
+      person_id: {
+        type: "string",
+        description:
+          "Optional contact or visible team member id to list that board's columns (default: the connected person's own board).",
+        min: 1,
+        max: 100,
+      },
+    },
+    sql: "select public.agent_list_customer_columns($1::text) as r",
+    params: (a) => [a.person_id ?? null],
+  },
+  {
+    name: "move_customer_card",
+    description: [
+      "Move a visible contact's card on the customer board (e.g., not_contacted, contact, first_meeting, first_sale, on_ditto, custom steps, or outcome columns not_now, referral_source, not_interested, do_not_contact), optionally setting revisit_at and revisit_note on outcome columns.",
+      "Requires an active downline grant on downline contacts. Result: the updated card plus `from_column` and `move_id`.",
+    ].join(" "),
+    access: "write",
+    properties: {
+      person_id: {
+        type: "string",
+        description: "The contact's id (from list_customers or list_cards).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      to_column: {
+        type: "string",
+        description: "Target column id from list_customer_columns.",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      revisit_at: {
+        type: "date",
+        description:
+          "Optional follow-up date (YYYY-MM-DD) for outcome columns not_now, referral_source, or not_interested.",
+        nullable: true,
+      },
+      revisit_note: {
+        type: "string",
+        description: "Optional revisit note (max 500 characters) for outcome columns.",
+        max: 500,
+        nullable: true,
+      },
+    },
+    sql: "select public.agent_move_customer_card($1::text, $2::text, $3::date, $4::text) as r",
+    params: (a) => [a.person_id, a.to_column, a.revisit_at ?? null, a.revisit_note ?? null],
+  },
+  {
+    name: "undo_customer_move",
+    description: [
+      "Undo a recent customer pipeline move you made within the last hour (must be the latest move on that card, requires delete access, and requires active downline grant on downline cards).",
+      "Result: {undone: true, move_id, person_id, restored_column}.",
+    ].join(" "),
+    access: "delete",
+    destructive: true,
+    properties: {
+      move_id: {
+        type: "string",
+        description: "The customer move's id (returned as move_id from move_customer_card).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_undo_customer_move($1::text) as r",
+    params: (a) => [a.move_id],
+  },
+  {
+    name: "add_customer",
+    description: [
+      "Add a customer owned by the connected person. Customers are private to their owner.",
+      VCARD,
+      "Arguments: full_name (required, 1 to 120 characters) and optional phone, email, location, notes, list_tier (A/B/C), rating (hot/warm/cold), how_known.",
+      "Result: the stored customer {id, full_name, phone, email, location, notes, owner_id, owner_name, list_tier, rating, how_known}.",
+    ].join(" "),
+    access: "write",
+    properties: {
+      full_name: {
+        type: "string",
+        description: "The customer's full name.",
+        min: 1,
+        max: 120,
+        required: true,
+      },
+      phone: { type: "string", description: "Phone number (optional).", max: 40, nullable: true },
+      email: {
+        type: "string",
+        description: "E-mail address (optional).",
+        max: 200,
+        nullable: true,
+      },
+      location: { type: "string", description: "Location (optional).", max: 200, nullable: true },
+      notes: { type: "string", description: "Notes (optional).", max: 4000, nullable: true },
+      list_tier: {
+        type: "string",
+        description: "Relationship tier: A, B, or C (optional).",
+        enum: ["A", "B", "C"],
+        nullable: true,
+      },
+      rating: {
+        type: "string",
+        description: "Interest temperature: hot, warm, or cold (optional).",
+        enum: ["hot", "warm", "cold"],
+        nullable: true,
+      },
+      how_known: {
+        type: "string",
+        description: "How you know this person (optional, max 200 characters).",
+        max: 200,
+        nullable: true,
+      },
+    },
+    sql: "select public.agent_add_customer($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::text) as r",
+    params: (a) => [
+      a.full_name,
+      a.phone ?? null,
+      a.email ?? null,
+      a.location ?? null,
+      a.notes ?? null,
+      a.list_tier ?? null,
+      a.rating ?? null,
+      a.how_known ?? null,
+    ],
+  },
+  {
+    name: "update_customer",
+    description: [
+      "Change a visible active customer's details: full_name, phone, email, location, notes, list_tier, rating, or how_known (requires an active downline grant on downline customers). Send the id and only the fields to change; null clears any field except full_name.",
+      VCARD,
+      "Nothing else about a customer can be changed through this connector, and a field outside that list is refused. Result: the stored customer {id, full_name, phone, email, location, notes, owner_id, owner_name, list_tier, rating, how_known}.",
+    ].join(" "),
+    access: "write",
+    requireOneOf: CUSTOMER_PATCH_FIELDS,
+    properties: {
+      id: {
+        type: "string",
+        description: "The customer's id (from list_customers).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      full_name: { type: "string", description: "New full name.", min: 1, max: 120 },
+      phone: {
+        type: "string",
+        description: "New phone number, or null to clear.",
+        max: 40,
+        nullable: true,
+      },
+      email: {
+        type: "string",
+        description: "New e-mail address, or null to clear.",
+        max: 200,
+        nullable: true,
+      },
+      location: {
+        type: "string",
+        description: "New location, or null to clear.",
+        max: 200,
+        nullable: true,
+      },
+      notes: {
+        type: "string",
+        description: "New notes (replaces the old text), or null to clear.",
+        max: 4000,
+        nullable: true,
+      },
+      list_tier: {
+        type: "string",
+        description: "Relationship tier (A, B, or C), or null to clear.",
+        enum: ["A", "B", "C"],
+        nullable: true,
+      },
+      rating: {
+        type: "string",
+        description: "Interest temperature (hot, warm, or cold), or null to clear.",
+        enum: ["hot", "warm", "cold"],
+        nullable: true,
+      },
+      how_known: {
+        type: "string",
+        description: "How you know this person (max 200 characters), or null to clear.",
+        max: 200,
+        nullable: true,
+      },
+    },
+    sql: "select public.agent_update_customer($1::text, $2::text::jsonb) as r", // ::text::jsonb: postgres.js double-encodes a string bound as jsonb
+    params: (a) => {
+      const patch: Record<string, Json> = {};
+      for (const k of CUSTOMER_PATCH_FIELDS) if (k in a) patch[k] = a[k];
+      return [a.id, JSON.stringify(patch)];
+    },
+  },
+  {
+    name: "list_sales",
+    description: [
+      "List visible sales (honoring sales_access privacy: only sales where detailed orders are visible to the connected person).",
+      "Arguments: customer_id (optional), from and until (YYYY-MM-DD, inclusive), limit (default 50, at most 200), offset.",
+      "Result: {total, limit, offset, sales [{id, customer_id, customer_name, seller_id, seller_name, product, amount, pv, date, created_at}], note?}.",
+    ].join(" "),
+    access: "read",
+    properties: {
+      customer_id: {
+        type: "string",
+        description: "Optional visible customer or team member id.",
+        min: 1,
+        max: 100,
+      },
+      from: { type: "date", description: "First day, YYYY-MM-DD." },
+      until: { type: "date", description: "Last day, YYYY-MM-DD." },
+      limit: {
+        type: "integer",
+        description: "How many to return, 1 to 200 (default 50).",
+        min: 1,
+        max: 200,
+        default: 50,
+      },
+      offset: {
+        type: "integer",
+        description: "How many to skip (default 0).",
+        min: 0,
+        max: 100000,
+        default: 0,
+      },
+    },
+    sql: "select public.agent_list_sales($1::text, $2::date, $3::date, $4::int, $5::int) as r",
+    params: (a) => [
+      a.customer_id ?? null,
+      a.from ?? null,
+      a.until ?? null,
+      a.limit ?? 50,
+      a.offset ?? 0,
+    ],
+  },
+  {
+    name: "log_sale",
+    description: [
+      "Log a sale for an active customer or personal order (requires an active downline grant on downline customers, and detailed sales + edit contacts privacy). Seller attribution is determined automatically by database triggers.",
+      "Result: {id, customer_id, customer_name, seller_id, product, amount, pv, date, created_at}.",
+    ].join(" "),
+    access: "write",
+    properties: {
+      customer_id: {
+        type: "string",
+        description: "The customer (or team member for personal order) id.",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      product: {
+        type: "string",
+        description: "Product or bundle description, 1 to 200 characters.",
+        min: 1,
+        max: 200,
+        required: true,
+      },
+      amount: {
+        type: "number",
+        description: "Sale amount (0 or greater).",
+        min: 0,
+        nullable: true,
+      },
+      pv: {
+        type: "number",
+        description: "Point value (PV, 0 or greater).",
+        min: 0,
+        nullable: true,
+      },
+      date: {
+        type: "date",
+        description: "Sale date YYYY-MM-DD (default: the team's today).",
+      },
+    },
+    sql: "select public.agent_log_sale($1::text, $2::text, $3::numeric, $4::numeric, $5::date) as r",
+    params: (a) => [a.customer_id, a.product, a.amount ?? null, a.pv ?? null, a.date ?? null],
+  },
+  {
+    name: "update_sale",
+    description:
+      "Update a visible sale's product, amount, pv, or date (requires an active downline grant on downline sales, and detailed sales + edit contacts privacy). Send sale_id and at least one field to update.",
+    access: "write",
+    requireOneOf: SALE_PATCH_FIELDS,
+    properties: {
+      sale_id: {
+        type: "string",
+        description: "The sale's id (from list_sales).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      product: { type: "string", description: "Updated product name.", min: 1, max: 200 },
+      amount: { type: "number", description: "Updated amount or null.", min: 0, nullable: true },
+      pv: { type: "number", description: "Updated PV or null.", min: 0, nullable: true },
+      date: { type: "date", description: "Updated date YYYY-MM-DD." },
+    },
+    sql: "select public.agent_update_sale($1::text, $2::text::jsonb) as r",
+    params: (a) => {
+      const patch: Record<string, Json> = {};
+      for (const k of SALE_PATCH_FIELDS) if (k in a) patch[k] = a[k];
+      return [a.sale_id, JSON.stringify(patch)];
+    },
+  },
+  {
+    name: "delete_sale",
+    description:
+      "Delete a visible sale (requires delete access, an active downline grant on downline sales, and detailed sales + edit contacts privacy). Result: {deleted: true, id}.",
+    access: "delete",
+    destructive: true,
+    properties: {
+      sale_id: {
+        type: "string",
+        description: "The sale's id (from list_sales).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_delete_sale($1::text) as r",
+    params: (a) => [a.sale_id],
+  },
+  {
+    name: "log_check_in",
+    description: [
+      "Log ONE manual check-in (contact log entry) with a visible person (a prospect, team member or customer; never yourself). Dates are ISO 8601 (YYYY-MM-DD); there is no external standard for the rest.",
+      "date defaults to the team's today (not in the future, not before 2000-01-01). note is optional (up to 2000 characters).",
+      "Result: {id, person {id, full_name}, by {id, full_name}, date, note, source: 'manual', created_at}. Not deduplicated: logging twice makes two entries.",
+    ].join(" "),
+    access: "write",
+    properties: {
+      person_id: {
+        type: "string",
+        description:
+          "The person's id (from list_prospects, list_team or list_customers; never yourself).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+      note: {
+        type: "string",
+        description: "Optional note about the check-in, at most 2000 characters.",
+        max: 2000,
+        nullable: true,
+      },
+      date: {
+        type: "date",
+        description:
+          "The day of the check-in, YYYY-MM-DD (default the team's today; not in the future).",
+      },
+    },
+    sql: "select public.agent_log_check_in($1::text, $2::text, $3::date) as r",
+    params: (a) => [a.person_id, a.note ?? null, a.date ?? null],
+  },
+  {
+    name: "list_check_ins",
+    description: [
+      "List check-ins (contact log entries) for visible people, newest first. Dates are ISO 8601 (YYYY-MM-DD); there is no external standard for the rest.",
+      "Arguments: person_id (optional: filter to one visible person; when given without from/until, returns all their check-ins), from and until (YYYY-MM-DD, both inclusive; when person_id is omitted, defaults to the last 30 days ending on the team's today, at most 367 days), limit (default 50, at most 200), offset.",
+      "Result: {total, limit, offset, from?, until?, check_ins [{id, person {id, full_name}, by {id, full_name} | null, date, note, source, created_at}], note?}.",
+    ].join(" "),
+    access: "read",
+    properties: {
+      person_id: {
+        type: "string",
+        description: "Optional visible person id to filter check-ins to.",
+        min: 1,
+        max: 100,
+      },
+      from: {
+        type: "date",
+        description: "First day, YYYY-MM-DD (inclusive; default 29 days before until).",
+      },
+      until: {
+        type: "date",
+        description: "Last day, YYYY-MM-DD (inclusive; default the team's today).",
+      },
+      limit: {
+        type: "integer",
+        description: "How many to return, 1 to 200 (default 50).",
+        min: 1,
+        max: 200,
+        default: 50,
+      },
+      offset: {
+        type: "integer",
+        description: "How many to skip (default 0).",
+        min: 0,
+        max: 100000,
+        default: 0,
+      },
+    },
+    sql: "select public.agent_list_check_ins($1::text, $2::date, $3::date, $4::int, $5::int) as r",
+    params: (a) => [
+      a.person_id ?? null,
+      a.from ?? null,
+      a.until ?? null,
+      a.limit ?? 50,
+      a.offset ?? 0,
+    ],
+  },
+  {
+    name: "delete_check_in",
+    description:
+      "Delete a manual check-in entry (source = 'manual' only; event and message check-ins cannot be deleted; requires delete access, edit privacy, and an active downline grant on downline contacts/check-ins). Result: {deleted: true, id, person {id, full_name}}.",
+    access: "delete",
+    destructive: true,
+    properties: {
+      check_in_id: {
+        type: "string",
+        description: "The check-in's id (from list_check_ins).",
+        min: 1,
+        max: 100,
+        required: true,
+      },
+    },
+    sql: "select public.agent_delete_check_in($1::text) as r",
+    params: (a) => [a.check_in_id],
+  },
 ];
 
 const BY_NAME = new Map(TOOLS.map((t) => [t.name, t]));
@@ -737,7 +1589,7 @@ export function inputSchema(t: ToolDef): JsonSchema {
       if (f.min !== undefined) p.minLength = f.min;
       if (f.max !== undefined) p.maxLength = f.max;
     } else if (f.type === "date" || f.type === "timestamp") {
-      p.type = "string";
+      p.type = f.nullable ? ["string", "null"] : "string";
       p.format = f.type === "date" ? "date" : "date-time";
     } else if (f.type === "time") {
       p.type = f.nullable ? ["string", "null"] : "string";
@@ -759,7 +1611,9 @@ export function toolList() {
   return TOOLS.map((t) => ({
     name: t.name,
     description: t.description,
-    changes_data: t.write,
+    access: t.access,
+    changes_data: t.access !== "read",
+    destructive: Boolean(t.destructive),
     input_schema: inputSchema(t),
   }));
 }
@@ -844,6 +1698,11 @@ export function validateArgs(t: ToolDef, raw: unknown): Validated {
       else args[k] = v;
     } else if (f.type === "boolean") {
       if (typeof v !== "boolean") problems.push(`${k}: must be true or false`);
+      else args[k] = v;
+    } else if (f.type === "number") {
+      if (typeof v !== "number" || !Number.isFinite(v)) problems.push(`${k}: must be a number`);
+      else if ((f.min !== undefined && v < f.min) || (f.max !== undefined && v > f.max))
+        problems.push(`${k}: must be between ${f.min} and ${f.max}`);
       else args[k] = v;
     } else if (typeof v !== "number" || !Number.isInteger(v)) {
       problems.push(`${k}: must be a whole number`);

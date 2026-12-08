@@ -16,6 +16,7 @@
  *    activity ("happened this month") and conversions.
  */
 import type { ContactRating } from "../rating";
+import type { CheckInMonths } from "./checkIns";
 
 export type MilestoneCode = "contact" | "first_meeting" | "first_plan" | "registered";
 
@@ -53,8 +54,16 @@ export const MILESTONE_LABEL: Record<MilestoneCode, string> = {
 
 /** The fixed start and outcome columns (the customer board's, with the same ids). */
 export const NOT_CONTACTED = "not_contacted";
+export const REVISIT = "revisit";
+export const NOT_NOW = "not_now";
 export const NOT_INTERESTED = "not_interested";
 export const DO_NOT_CONTACT = "do_not_contact";
+export const MAX_REVISIT_NOTE = 500;
+export type RevisitOutcomeColumn = typeof NOT_NOW | typeof REFERRAL_SOURCE | typeof NOT_INTERESTED;
+export interface MoveRevisitOptions {
+  revisitAt?: string | null;
+  revisitNote?: string | null;
+}
 /**
  * Not a fit or not interested, but passes on names of people who are (see
  * src/data/referrals). An outcome like the other two: it reaches no milestone.
@@ -88,8 +97,10 @@ export type RecruitingBand = "start" | MilestoneCode | "out";
 
 export const FIXED_RECRUITING_COLUMNS = [
   { id: NOT_CONTACTED, band: "start", label: "Not contacted yet", hint: "Haven't reached out" },
+  { id: REVISIT, band: "start", label: "Ready to revisit", hint: "Due to follow up" },
+  { id: NOT_NOW, band: "out", label: "Not now", hint: "Revisit on a date" },
   { id: REFERRAL_SOURCE, band: "out", label: REFERRAL_SOURCE_LABEL, hint: REFERRAL_SOURCE_HINT },
-  { id: NOT_INTERESTED, band: "out", label: "Not interested", hint: "Revisit in 6 months" },
+  { id: NOT_INTERESTED, band: "out", label: "Not interested", hint: "Revisit in a year" },
   { id: DO_NOT_CONTACT, band: "out", label: "Do not contact", hint: "Hidden from reminders" },
 ] as const satisfies readonly { id: string; band: RecruitingBand; label: string; hint: string }[];
 
@@ -132,7 +143,7 @@ export interface StepHide {
   createdAt: string;
 }
 
-/** `pipeline_cards`: one per prospect on the board, and per registered person whose card is after Registered. */
+/** `pipeline_cards`: one per contact on the recruiting board, or registered person after Registered. */
 export interface PipelineCard {
   personId: string;
   /** A milestone code or a step id (a registered person's: "registered" or a step after it). */
@@ -143,8 +154,12 @@ export interface PipelineCard {
   rating: ContactRating | null;
   /** Where you met ("Gym", "Referral"). */
   source: string | null;
-  /** Taken off the board (not now / said no). The person stays what they are (a prospect, or registered). */
+  /** Taken off the board (not now / said no). The person stays what they are. */
   droppedAt: string | null;
+  /** Optional revisit date ("YYYY-MM-DD") when parked in `not_now`, `referral_source`, or `not_interested`. */
+  revisitAt?: string | null;
+  /** Optional revisit context note (<= 500 chars) when parked in `not_now`, `referral_source`, or `not_interested`. */
+  revisitNote?: string | null;
   updatedAt: string;
 }
 
@@ -155,7 +170,7 @@ export interface PipelineCard {
 export interface PipelineMove {
   id: string;
   personId: string;
-  /** Whose prospect it was when it moved (their sponsor). */
+  /** Whose contact it was when it moved (their owner/sponsor). */
   ownerId: string;
   /** Column before the move; null when the card was created. */
   from: string | null;
@@ -176,11 +191,35 @@ export interface ConversionTargets {
   planToRegistered: number;
 }
 
-/** `pipeline_team_settings`: a leader's goals for their team (null = inherit). */
+/** Customer pipeline milestone-to-milestone conversion targets, whole percents. */
+export interface CustomerConversionTargets {
+  contactToMeeting: number;
+  meetingToSale: number;
+  saleToDitto: number;
+}
+
+/** Per-step conversion target overrides (keyed by column/step id, whole percents 1..100). */
+export type StepTargets = Record<string, number>;
+
+/**
+ * `pipeline_team_settings`: a person's goals and prospect check-in intervals
+ * for their team (null = inherit from the nearest upline who set them).
+ */
 export interface TeamSetting {
   personId: string;
   mg1Goal: number | null;
+  customerMeetingGoal?: number | null;
+  /** Own-only personal monthly recruiting meetings goal (never inherited). */
+  personalMg1Goal?: number | null;
+  /** Own-only personal monthly customer meetings goal (never inherited). */
+  personalCustomerMeetingGoal?: number | null;
   targets: ConversionTargets | null;
+  /** Customer pipeline milestone conversion targets (null = inherit from upline). */
+  customerTargets?: CustomerConversionTargets | null;
+  /** Optional per-step conversion target overrides (merged down sponsor chain). */
+  stepTargets?: StepTargets | null;
+  /** The four check-in intervals, all set or all null (never mixed). Rows saved before they existed have none. */
+  checkIns?: CheckInMonths | null;
   updatedAt: string;
 }
 
@@ -216,10 +255,18 @@ export interface PipelineData {
 }
 
 export const DEFAULT_MG1_GOAL = 80;
+export const DEFAULT_PERSONAL_MG1_GOAL = 12;
+export const DEFAULT_CUSTOMER_MEETING_GOAL = 12;
+export const DEFAULT_PERSONAL_CUSTOMER_MEETING_GOAL = 6;
 export const DEFAULT_TARGETS: ConversionTargets = {
   contactToMeeting: 30,
   meetingToPlan: 45,
   planToRegistered: 30,
+};
+export const DEFAULT_CUSTOMER_TARGETS: CustomerConversionTargets = {
+  contactToMeeting: 40,
+  meetingToSale: 50,
+  saleToDitto: 40,
 };
 /** Days without movement or contact before a card is flagged. */
 export const STALE_DAYS = 14;
@@ -251,8 +298,9 @@ export const TRANSITIONS: { key: TransitionKey; from: MilestoneCode; to: Milesto
 
 export type RateTone = "good" | "warn" | "bad";
 
-/** Whose board: everyone you see, your own prospects, or one downline leader's team. */
-export type PipelineScope = "team" | "mine" | `leader:${string}`;
+/** Whose board: everyone you see, your own contacts, a downline person's team/own, or a leader's team. */
+export type PipelineScope =
+  "team" | "mine" | `person:${string}` | `person:${string}:mine` | `leader:${string}`;
 
 // ---------------------------------------------------------------------------
 // Board layouts (the recruiting board, and the customer board in

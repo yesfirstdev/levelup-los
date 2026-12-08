@@ -161,7 +161,7 @@ select throws_ok($$insert into public.pipeline_step_cancellations
   '"Other" needs its own words');
 select lives_ok($$insert into public.pipeline_step_cancellations
   (id, board, card_id, owner_id, column_id, reason, cancelled_by)
-  values ('sc-2', 'customer', 'le-4-7', '4', 'on_ditto', 'they_cancelled', '4')$$,
+  values ('sc-2', 'customer', 'c8', '4', 'on_ditto', 'they_cancelled', '4')$$,
   'a cancellation on the customer board');
 select is((select summary || ' / ' || related_person_id from public.activity where id = 'stepcancel-sc-2'),
   'On Ditto cancelled · They cancelled / c8', 'its activity entry is about the customer behind the name');

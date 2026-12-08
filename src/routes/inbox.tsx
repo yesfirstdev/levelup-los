@@ -2,6 +2,8 @@ import { pageTitle } from "@/lib/brand";
 import { createFileRoute } from "@tanstack/react-router";
 import { InboxPage } from "@/modules/inbox/InboxPage";
 
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
+
 export const Route = createFileRoute("/inbox")({
   head: () => ({
     meta: [
@@ -12,5 +14,13 @@ export const Route = createFileRoute("/inbox")({
       },
     ],
   }),
-  component: InboxPage,
+  validateSearch: (s: Record<string, unknown>): { feedback?: string } => ({
+    feedback: str(s.feedback),
+  }),
+  component: InboxRoute,
 });
+
+function InboxRoute() {
+  const { feedback } = Route.useSearch();
+  return <InboxPage initialFeedbackId={feedback} />;
+}

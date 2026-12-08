@@ -142,13 +142,13 @@ select is(pg_temp.try_as(1, $$update public.pipeline_steps set band = 'registere
 
 -- The columns: Registered, the steps after it (uplines'' first), then the outcomes ----------------------------------------------
 select pg_temp.as_postgres();
-select is(pg_temp.board('prl'), 'registered,s-act,s-90,referral_source,not_interested,do_not_contact',
+select is(pg_temp.board('prl'), 'registered,s-act,s-90,not_now,referral_source,not_interested,do_not_contact',
   'Pat''s board: Registered, his steps, then the outcome columns');
-select is(pg_temp.board('pra'), 'registered,s-act,s-90,s-call,s-act2,referral_source,not_interested,do_not_contact',
+select is(pg_temp.board('pra'), 'registered,s-act,s-90,s-call,s-act2,not_now,referral_source,not_interested,do_not_contact',
   'Alex inherits Pat''s steps first, then his own in his own order');
-select is(pg_temp.board('prb'), 'registered,s-act,s-90,s-call,s-act2,referral_source,not_interested,do_not_contact',
+select is(pg_temp.board('prb'), 'registered,s-act,s-90,s-call,s-act2,not_now,referral_source,not_interested,do_not_contact',
   'and so does everyone under Alex');
-select is(pg_temp.board('prx'), 'registered,s-xav,referral_source,not_interested,do_not_contact',
+select is(pg_temp.board('prx'), 'registered,s-xav,not_now,referral_source,not_interested,do_not_contact',
   'another line sees only its own');
 select is(pg_temp.q($$select string_agg(c.id, ',' order by c.ord) from app_private.board_columns('recruiting', 'pra') c where c.band = 'first_plan'$$),
   'first_plan,s-info', 'steps before Registered keep their place, before Registered');
@@ -157,7 +157,7 @@ select is(pg_temp.q($$select string_agg(c.id, ',' order by c.ord) from app_priva
 select is(pg_temp.run_as(1, $$update public.pipeline_steps set position = case id when 's-90' then 0 else 1 end where id in ('s-act', 's-90')$$),
   'rows=2', 'Pat swaps his two steps');
 select pg_temp.as_postgres();
-select is(pg_temp.board('pra', 'registered'), 'registered,s-90,s-act,s-call,s-act2,referral_source,not_interested,do_not_contact',
+select is(pg_temp.board('pra', 'registered'), 'registered,s-90,s-act,s-call,s-act2,not_now,referral_source,not_interested,do_not_contact',
   'the order follows, for Alex too');
 
 -- Hide: an inherited one, for the hider's whole downline --------------------------------------------------------------------------
@@ -167,9 +167,9 @@ select is(pg_temp.try_as(2, $$insert into public.pipeline_step_hides (step_id) v
 select is(pg_temp.try_as(2, $$insert into public.pipeline_step_hides (step_id) values ('s-xav')$$), '42501',
   'nor one from another line');
 select pg_temp.as_postgres();
-select is(pg_temp.board('pra'), 'registered,s-90,s-call,s-act2,referral_source,not_interested,do_not_contact', 'it is gone from Alex''s board');
-select is(pg_temp.board('prb'), 'registered,s-90,s-call,s-act2,referral_source,not_interested,do_not_contact', 'and from his downline''s');
-select is(pg_temp.board('prl'), 'registered,s-90,s-act,referral_source,not_interested,do_not_contact', 'but not from Pat''s');
+select is(pg_temp.board('pra'), 'registered,s-90,s-call,s-act2,not_now,referral_source,not_interested,do_not_contact', 'it is gone from Alex''s board');
+select is(pg_temp.board('prb'), 'registered,s-90,s-call,s-act2,not_now,referral_source,not_interested,do_not_contact', 'and from his downline''s');
+select is(pg_temp.board('prl'), 'registered,s-90,s-act,not_now,referral_source,not_interested,do_not_contact', 'but not from Pat''s');
 
 -- Delete: a card in it goes back to Registered, and its hides go ---------------------------------------------------------------------
 insert into public.pipeline_cards (person_id, workspace_id, column_id) values ('prb', 'prw', 's-act');

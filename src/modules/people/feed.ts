@@ -51,7 +51,7 @@ export function usePersonFeed(personId: string): FeedItem[] {
   const learning = useLearning(personId);
   const sales = useSales(personId);
   const events = useEvents();
-  const people = useVisiblePeople();
+  const people = useVisiblePeople({ includeArchived: true });
   const me = useCurrentUser();
   const attendances = useAttendancesForPerson(personId);
   const allNotes = useMissedNotes();

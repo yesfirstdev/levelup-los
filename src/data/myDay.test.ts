@@ -23,6 +23,7 @@ const people: CrmPerson[] = [
   { id: "p1", name: "Grace Kim", bizClass: "prospect", sponsorId: "me" },
   { id: "c1", name: "Omar Haddad", bizClass: "customer", ownerId: "me" },
   { id: "t1", name: "Jamal Brown", bizClass: "apprentice", sponsorId: "me" },
+  { id: "le1", name: "Lena Ortega", bizClass: "contact", ownerId: "me", sponsorId: "me" },
 ];
 
 const base = (over: Partial<MyDayInput> = {}): MyDayInput => ({
@@ -36,7 +37,6 @@ const base = (over: Partial<MyDayInput> = {}): MyDayInput => ({
   learning: [],
   pipelineMoves: [],
   customerMoves: [],
-  entries: [],
   missedNotes: [],
   ...over,
 });
@@ -129,7 +129,7 @@ describe("myDayItems", () => {
     ]);
   });
 
-  it("covers people, events, goals, lists and handled notes", () => {
+  it("covers people, events, goals and handled notes", () => {
     const items = myDayItems(
       base({
         activity: [
@@ -142,10 +142,6 @@ describe("myDayItems", () => {
           // A cancelled booked step (a removed feature) is not shown.
           act({ kind: "note", summary: "MG1 cancelled · No-show", meta: { cancellationId: "x1" }, timestamp: at(13) }), // prettier-ignore
           act({ kind: "created", entityType: "event", entityId: "e1", relatedPersonId: undefined, relatedEventId: "e1", summary: "Created event Night Owls", timestamp: at(14) }), // prettier-ignore
-        ],
-        entries: [
-          { id: "le1", ownerId: "me", name: "Jay Holloway", howKnown: null, phone: null, email: null, notes: null, rating: null, customerId: null, prospectId: null, addedBy: "me", createdAt: at(15), updatedAt: at(15) } as never, // prettier-ignore
-          { id: "le2", ownerId: "t1", name: "Kim Bray", howKnown: null, phone: null, email: null, notes: null, rating: null, customerId: null, prospectId: null, addedBy: "me", createdAt: at(15, 30), updatedAt: at(15, 30) } as never, // prettier-ignore
         ],
         missedNotes: [
           {
@@ -161,8 +157,6 @@ describe("myDayItems", () => {
     );
     expect(items.map((i) => i.text)).toEqual([
       "Noted Jamal Brown missing Night Owls: Was sick",
-      "Added Kim Bray to Jamal Brown's list",
-      "Added Jay Holloway to your list",
       "Created event Night Owls",
       "Updated Grace Kim's details",
       "Updated your weekly goal",
@@ -177,9 +171,6 @@ describe("myDayItems", () => {
       base({
         sales: [
           { id: "s1", customerId: "me", product: "Protein", date: today, pv: 30, createdAt: at(9) },
-        ],
-        entries: [
-          { id: "le1", ownerId: "me", name: "Lena Ortega", howKnown: null, phone: null, email: null, notes: null, rating: null, customerId: null, prospectId: null, addedBy: "t1", createdAt: yesterday(), updatedAt: yesterday() } as never, // prettier-ignore
         ],
         customerMoves: [
           { id: "cm1", entryId: "le1", ownerId: "me", from: "contact", to: "first_meeting", band: "first_meeting", movedAt: at(10), movedBy: "me", createdCustomerId: null, setDitto: false }, // prettier-ignore
@@ -216,9 +207,6 @@ describe("myDayItems", () => {
         recruitingStages: makeStageNames("recruiting", stages.recruiting),
         customerStages: makeStageNames("customer", stages.customer),
         pipelineMoves: [move("first_meeting"), move("registered", "first_plan")] as never,
-        entries: [
-          { id: "le1", ownerId: "me", name: "Lena Ortega", howKnown: null, phone: null, email: null, notes: null, rating: null, customerId: null, prospectId: null, addedBy: "t1", createdAt: yesterday(), updatedAt: yesterday() } as never, // prettier-ignore
-        ],
         customerMoves: [
           { id: "cm1", entryId: "le1", ownerId: "me", from: "contact", to: "first_meeting", band: "first_meeting", movedAt: at(10), movedBy: "me", createdCustomerId: null, setDitto: false }, // prettier-ignore
         ],

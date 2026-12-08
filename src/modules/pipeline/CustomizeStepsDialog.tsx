@@ -1,6 +1,17 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ArrowDown, ArrowUp, Check, Flag, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Flag,
+  Lock,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -23,19 +34,31 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import {
+  DEFAULT_CUSTOMER_TARGETS,
+  DEFAULT_TARGETS,
   MAX_STEP_LABEL,
+  RECRUITING_STEP_BANDS,
   addPipelineStep,
   deletePipelineStep,
   hidePipelineStep,
   movePipelineStep,
   renamePipelineStep,
+  resetStepConversionTargets,
   saveStageNames,
+  setConversionTargets,
+  setCustomerConversionTargets,
+  setStepConversionTarget,
   showPipelineStep,
   stageSourceHint,
+  useCurrentUser,
+  useCustomerColumns,
   useCustomerStepsEditor,
+  usePipelineColumns,
   useStageNameEditor,
   useStageNames,
   useStepsEditor,
+  useTeamSettings,
+  validTarget,
   type BoardKind,
   type CustomerStepBand,
   type StageNameEditor,
@@ -44,6 +67,7 @@ import {
 } from "@/data";
 import { plural } from "./format";
 import { nextOwnName, stageEditError } from "./stageNameEdit";
+import { defaultColumnTargetsForBoard } from "./stepConversions";
 
 import { Sensitive } from "@/components/brand";
 /** A band of the steps editor (the same shape on both boards). */
@@ -68,13 +92,21 @@ function useMilestoneNames(kind: BoardKind) {
   };
 }
 
+interface TargetContext {
+  milestoneValue: (stageKey: string) => number | null;
+  milestoneInherited: (stageKey: string) => number | null;
+  saveMilestone: (stageKey: string, value: number) => void;
+  stepCustomValue: (stepId: string) => number | null;
+  stepPlaceholder: (stepId: string) => number | null;
+  saveStep: (stepId: string, value: number | null) => void;
+}
+
 /**
  * Customize steps: the four stages keep their order and meaning, but their
  * names are yours to change (click one to edit it in place); inherited steps
  * can be hidden for your team; your own steps can be added, renamed,
- * reordered and deleted. `kind` picks the board (recruiting by default, or
- * the customer board). Everyone with the pipeline can open it and rename;
- * steps are only ever edited by the person who made them.
+ * reordered and deleted. Conversion targets for each milestone and step can
+ * also be adjusted inline.
  */
 export function CustomizeStepsDialog({
   open,
@@ -89,7 +121,7 @@ export function CustomizeStepsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto sm:max-w-lg"
-        // Escape in a stage name's field cancels that edit; it doesn't close the dialog.
+        // Escape in an inline name or target field cancels that edit; it doesn't close the dialog.
         onEscapeKeyDown={(e) => {
           if ((e.target as HTMLElement | null)?.closest?.("[data-stage-name-input]"))
             e.preventDefault();
@@ -100,9 +132,7 @@ export function CustomizeStepsDialog({
             {kind === "customer" ? "Customize customer steps" : "Customize steps"}
           </DialogTitle>
           <DialogDescription>
-            Click a stage name to rename it. Stages keep their order and meaning, so every
-            team&rsquo;s numbers add up. Steps between them are yours: your team sees them too. Hide
-            your upline&rsquo;s steps your team doesn&rsquo;t use.
+            People below you see your stage names and conversion targets unless they set their own.
           </DialogDescription>
         </DialogHeader>
         {kind === "customer" ? <CustomerBands /> : <RecruitingBands />}
@@ -112,7 +142,8 @@ export function CustomizeStepsDialog({
 }
 
 function RecruitingBands() {
-  return <Bands bands={useStepsEditor()} kind="recruiting" />;
+  // The band after Registered is edited like the three before it.
+  return <Bands bands={useStepsEditor(RECRUITING_STEP_BANDS)} kind="recruiting" />;
 }
 
 function CustomerBands() {
@@ -121,21 +152,222 @@ function CustomerBands() {
 
 function Bands({ bands, kind }: { bands: EditorBand[]; kind: BoardKind }) {
   const editor = useStageNameEditor(kind);
+  const me = useCurrentUser().personId;
+  const settings = useTeamSettings("mine");
+  const recruitingCols = usePipelineColumns(kind === "recruiting" ? me : undefined);
+  const customerCols = useCustomerColumns(kind === "customer" ? me : undefined);
+  const activeCols = kind === "recruiting" ? recruitingCols : customerCols;
+
+  const recTargets = settings?.targets ?? DEFAULT_TARGETS;
+  const custTargets = settings?.customerTargets ?? DEFAULT_CUSTOMER_TARGETS;
+
+  const milestoneTargetMap = useMemo((): Record<string, number> => {
+    if (kind === "recruiting") {
+      return {
+        first_meeting: recTargets.contactToMeeting,
+        first_plan: recTargets.meetingToPlan,
+        registered: recTargets.planToRegistered,
+      };
+    }
+    return {
+      first_meeting: custTargets.contactToMeeting,
+      first_sale: custTargets.meetingToSale,
+      on_ditto: custTargets.saleToDitto,
+    };
+  }, [kind, recTargets, custTargets]);
+
+  const defaultColTargets = useMemo(
+    () => defaultColumnTargetsForBoard(activeCols, milestoneTargetMap),
+    [activeCols, milestoneTargetMap],
+  );
+
+  const stepTargets = settings?.stepTargets ?? {};
+  const ownStepTargets = settings?.ownStepTargets ?? {};
+  const boardStepIds = useMemo(() => bands.flatMap((b) => b.steps.map((s) => s.step.id)), [bands]);
+  const ownMilestoneTargets =
+    kind === "recruiting"
+      ? settings?.targetsFromId === settings?.personId
+      : settings?.customerTargetsFromId === settings?.personId;
+  const hasOwnStepTargets = boardStepIds.some((id) => ownStepTargets[id] != null);
+
+  const targets: TargetContext = {
+    milestoneValue: (stageKey) => milestoneTargetMap[stageKey] ?? null,
+    milestoneInherited: (stageKey) => {
+      if (kind === "recruiting") {
+        const inh = settings?.inherited.targets ?? DEFAULT_TARGETS;
+        if (stageKey === "first_meeting") return inh.contactToMeeting;
+        if (stageKey === "first_plan") return inh.meetingToPlan;
+        if (stageKey === "registered") return inh.planToRegistered;
+        return null;
+      }
+      const inh = settings?.inherited.customerTargets ?? DEFAULT_CUSTOMER_TARGETS;
+      if (stageKey === "first_meeting") return inh.contactToMeeting;
+      if (stageKey === "first_sale") return inh.meetingToSale;
+      if (stageKey === "on_ditto") return inh.saleToDitto;
+      return null;
+    },
+    saveMilestone: (stageKey, value) => {
+      if (!validTarget(value)) return;
+      if (kind === "recruiting") {
+        const next = { ...recTargets };
+        if (stageKey === "first_meeting") next.contactToMeeting = value;
+        else if (stageKey === "first_plan") next.meetingToPlan = value;
+        else if (stageKey === "registered") next.planToRegistered = value;
+        else return;
+        setConversionTargets(next);
+      } else {
+        const next = { ...custTargets };
+        if (stageKey === "first_meeting") next.contactToMeeting = value;
+        else if (stageKey === "first_sale") next.meetingToSale = value;
+        else if (stageKey === "on_ditto") next.saleToDitto = value;
+        else return;
+        setCustomerConversionTargets(next);
+      }
+    },
+    stepCustomValue: (stepId) => stepTargets[stepId] ?? null,
+    stepPlaceholder: (stepId) => defaultColTargets.get(stepId) ?? null,
+    saveStep: (stepId, value) => {
+      setStepConversionTarget(stepId, value);
+    },
+  };
+
+  const resetTargets = () => {
+    if (kind === "recruiting") setConversionTargets(null);
+    else setCustomerConversionTargets(null);
+    resetStepConversionTargets(boardStepIds);
+    const upName =
+      kind === "recruiting"
+        ? settings?.inherited.targetsFrom
+        : settings?.inherited.customerTargetsFrom;
+    toast.success(`Using ${upName ? `${upName}'s` : "the default"} conversion targets`);
+  };
+
+  // The customer board has one stage after its last band; the recruiting board's last stage is Registered, which has its own band.
   const last = editor.rows[bands.length];
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-4">
-      <p className="text-[12px] text-muted-foreground">
-        People below you see your stage names unless they set their own.
-      </p>
       <ol className="grid grid-cols-[minmax(0,1fr)] gap-4">
         {bands.map((b, i) => (
-          <BandEditor key={b.band} band={b} index={i} kind={kind} editor={editor} />
+          <BandEditor
+            key={b.band}
+            band={b}
+            index={i}
+            kind={kind}
+            editor={editor}
+            targets={targets}
+          />
         ))}
-        <li className="grid gap-1.5">
-          {last && <StageRow kind={kind} index={bands.length + 1} row={last} editor={editor} />}
-        </li>
+        {last && (
+          <li className="grid gap-1.5">
+            <StageRow
+              kind={kind}
+              index={bands.length + 1}
+              row={last}
+              editor={editor}
+              targets={targets}
+            />
+          </li>
+        )}
       </ol>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3 text-[11.5px] text-muted-foreground">
+        <p className="min-w-0 flex-1">
+          Target % sets when a milestone or column starts glowing (yellow → red). Leave a step blank
+          for the auto target.
+        </p>
+        {(ownMilestoneTargets || hasOwnStepTargets) && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 gap-1 px-2 text-[11.5px]"
+            onClick={resetTargets}
+          >
+            <RotateCcw className="size-3" aria-hidden="true" />
+            Reset targets
+          </Button>
+        )}
+      </div>
     </div>
+  );
+}
+
+/** Compact inline percentage input (1..100%) that commits on Enter or blur. */
+function TargetInput({
+  label,
+  value,
+  placeholder,
+  allowBlank,
+  showPrefix = false,
+  onSave,
+}: {
+  label: string;
+  value: number | null;
+  placeholder: string;
+  allowBlank: boolean;
+  showPrefix?: boolean;
+  onSave: (value: number | null) => void;
+}) {
+  const formatted = value === null ? "" : String(value);
+  const [draft, setDraft] = useState(formatted);
+  useEffect(() => {
+    setDraft(formatted);
+  }, [formatted]);
+
+  const trimmed = draft.trim();
+  const parsed = trimmed === "" ? null : Number(trimmed);
+  const invalid = trimmed === "" ? !allowBlank : parsed === null || !validTarget(parsed);
+
+  const commit = () => {
+    if (trimmed === formatted) return;
+    if (invalid) {
+      setDraft(formatted);
+      return;
+    }
+    onSave(parsed);
+  };
+
+  return (
+    <label
+      className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground"
+      title={
+        allowBlank
+          ? "Conversion target % (blank uses auto target)"
+          : "Milestone conversion target %"
+      }
+    >
+      {showPrefix && <span className="hidden sm:inline">Target</span>}
+      <Input
+        data-stage-name-input=""
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={100}
+        step={1}
+        value={draft}
+        placeholder={placeholder}
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+            (e.currentTarget as HTMLInputElement).blur();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            setDraft(formatted);
+            (e.currentTarget as HTMLInputElement).blur();
+          }
+        }}
+        className={cn(
+          "h-6 w-12 bg-surface px-1.5 text-right text-[12px] font-semibold tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+          invalid && "border-bad focus-visible:ring-bad/40",
+        )}
+      />
+      <span>%</span>
+    </label>
   );
 }
 
@@ -150,11 +382,13 @@ function StageRow({
   index,
   row,
   editor,
+  targets,
 }: {
   kind: BoardKind;
   index: number;
   row: StageNameRow;
   editor: StageNameEditor;
+  targets: TargetContext;
 }) {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState("");
@@ -171,6 +405,8 @@ function StageRow({
     ? stageEditError(kind, editor.rows, editor.reserved, row.key, value)
     : null;
   const error = liveError ?? saveError;
+  const milestoneTarget = targets.milestoneValue(row.key);
+  const inheritedTarget = targets.milestoneInherited(row.key);
 
   useLayoutEffect(() => {
     if (editing) {
@@ -279,9 +515,23 @@ function StageRow({
             <Pencil className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           </button>
         )}
-        <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-muted-foreground">
-          <Lock className="size-3" aria-hidden="true" /> Milestone
-        </span>
+        <div className="ml-auto flex shrink-0 items-center gap-2.5">
+          {milestoneTarget !== null && !editing && (
+            <TargetInput
+              label={`Conversion target for ${name}`}
+              value={milestoneTarget}
+              placeholder={String(inheritedTarget ?? milestoneTarget)}
+              allowBlank={false}
+              showPrefix
+              onSave={(n) => {
+                if (n !== null) targets.saveMilestone(row.key, n);
+              }}
+            />
+          )}
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-muted-foreground">
+            <Lock className="size-3" aria-hidden="true" /> Milestone
+          </span>
+        </div>
       </div>
       <p
         id={hintId}
@@ -314,11 +564,13 @@ function BandEditor({
   index,
   kind,
   editor,
+  targets,
 }: {
   band: EditorBand;
   index: number;
   kind: BoardKind;
   editor: StageNameEditor;
+  targets: TargetContext;
 }) {
   const [label, setLabel] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -336,7 +588,18 @@ function BandEditor({
   };
   return (
     <li className="grid grid-cols-[minmax(0,1fr)] gap-1.5" aria-label={`${name} band`}>
-      <StageRow kind={kind} index={index + 1} row={editor.rows[index]} editor={editor} />
+      <StageRow
+        kind={kind}
+        index={index + 1}
+        row={editor.rows[index]}
+        editor={editor}
+        targets={targets}
+      />
+      {kind === "recruiting" && band.band === "registered" && (
+        <p className="pl-[34px] text-[11.5px] text-muted-foreground">
+          Steps for after someone registers, for example Activated.
+        </p>
+      )}
       <ul className="grid gap-1 pl-3">
         {band.steps.map((s) => (
           <StepRow
@@ -345,6 +608,7 @@ function BandEditor({
             kind={kind}
             first={own[0]?.step.id === s.step.id}
             last={own[own.length - 1]?.step.id === s.step.id}
+            targets={targets}
           />
         ))}
         {band.steps.length === 0 && (
@@ -386,11 +650,13 @@ function StepRow({
   first,
   last,
   kind,
+  targets,
 }: {
   s: EditorStep;
   first: boolean;
   last: boolean;
   kind: BoardKind;
+  targets: TargetContext;
 }) {
   const [editing, setEditing] = useState(false);
   const names = useMilestoneNames(kind);
@@ -399,6 +665,8 @@ function StepRow({
   const [confirm, setConfirm] = useState(false);
   const hiddenByUpline = !!s.hiddenBy && s.hiddenByName !== "You";
   const hidden = !!s.hiddenBy;
+  const customStepTarget = targets.stepCustomValue(s.step.id);
+  const autoStepTarget = targets.stepPlaceholder(s.step.id);
 
   const save = () => {
     const r = renamePipelineStep(s.step.id, name, kind);
@@ -487,44 +755,55 @@ function StepRow({
                 </>
               )}
             </span>
-            <span className="ml-auto flex shrink-0 items-center gap-0.5">
-              {s.own ? (
-                <>
-                  <IconBtn label={`Rename ${s.step.label}`} onClick={() => setEditing(true)}>
-                    <Pencil />
-                  </IconBtn>
-                  <IconBtn
-                    label={`Move ${s.step.label} up`}
-                    disabled={first}
-                    onClick={() => movePipelineStep(s.step.id, -1, kind)}
-                  >
-                    <ArrowUp />
-                  </IconBtn>
-                  <IconBtn
-                    label={`Move ${s.step.label} down`}
-                    disabled={last}
-                    onClick={() => movePipelineStep(s.step.id, 1, kind)}
-                  >
-                    <ArrowDown />
-                  </IconBtn>
-                  <IconBtn
-                    label={`Delete ${s.step.label}`}
-                    onClick={() => (s.cards ? setConfirm(true) : remove())}
-                  >
-                    <Trash2 />
-                  </IconBtn>
-                </>
-              ) : (
-                <Switch
-                  checked={!hidden}
-                  disabled={hiddenByUpline}
-                  onCheckedChange={(on) => {
-                    if (on) showPipelineStep(s.step.id, kind);
-                    else hidePipelineStep(s.step.id, kind);
-                  }}
-                  aria-label={`Show ${s.step.label} on your team's board`}
+            <span className="ml-auto flex shrink-0 items-center gap-1.5">
+              {!hidden && (
+                <TargetInput
+                  label={`Conversion target for ${s.step.label}`}
+                  value={customStepTarget}
+                  placeholder={autoStepTarget != null ? String(autoStepTarget) : "–"}
+                  allowBlank
+                  onSave={(n) => targets.saveStep(s.step.id, n)}
                 />
               )}
+              <span className="flex shrink-0 items-center gap-0.5">
+                {s.own ? (
+                  <>
+                    <IconBtn label={`Rename ${s.step.label}`} onClick={() => setEditing(true)}>
+                      <Pencil />
+                    </IconBtn>
+                    <IconBtn
+                      label={`Move ${s.step.label} up`}
+                      disabled={first}
+                      onClick={() => movePipelineStep(s.step.id, -1, kind)}
+                    >
+                      <ArrowUp />
+                    </IconBtn>
+                    <IconBtn
+                      label={`Move ${s.step.label} down`}
+                      disabled={last}
+                      onClick={() => movePipelineStep(s.step.id, 1, kind)}
+                    >
+                      <ArrowDown />
+                    </IconBtn>
+                    <IconBtn
+                      label={`Delete ${s.step.label}`}
+                      onClick={() => (s.cards ? setConfirm(true) : remove())}
+                    >
+                      <Trash2 />
+                    </IconBtn>
+                  </>
+                ) : (
+                  <Switch
+                    checked={!hidden}
+                    disabled={hiddenByUpline}
+                    onCheckedChange={(on) => {
+                      if (on) showPipelineStep(s.step.id, kind);
+                      else hidePipelineStep(s.step.id, kind);
+                    }}
+                    aria-label={`Show ${s.step.label} on your team's board`}
+                  />
+                )}
+              </span>
             </span>
           </>
         )}

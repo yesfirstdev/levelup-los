@@ -1,6 +1,16 @@
 import type { ComponentType, ReactNode } from "react";
 import { toast } from "sonner";
-import { Copy, Mail, MessageSquare, MoreHorizontal, Pencil, Phone, Trash2 } from "lucide-react";
+import {
+  Archive,
+  Copy,
+  Mail,
+  MessageSquare,
+  MoreHorizontal,
+  Pencil,
+  Phone,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 import { formatTime, useNextEvent, type BizClass, type CrmPerson } from "@/data";
 import { PersonAvatar, Sensitive } from "@/components/brand";
 import { Button } from "@/components/ui/button";
@@ -24,7 +34,6 @@ export interface HeroAction {
   icon: Icon;
   onClick: () => void;
   primary?: boolean;
-  /** Shorter label for the phone quick-action row. */
   short?: string;
 }
 
@@ -41,6 +50,8 @@ export function ProfileHero({
   contact,
   actions,
   onEditDetails,
+  onArchive,
+  onRestore,
   onDelete,
   isDesktop,
 }: {
@@ -48,17 +59,24 @@ export function ProfileHero({
   stage: BizClass;
   chips: ReactNode;
   meta: { icon: Icon; content: ReactNode; key: string }[];
-  /** One short line under the name on phones (e.g. "under Anita Patel"). */
   phoneSub?: ReactNode;
-  /** Show Call / Text / Email. */
   contact: boolean;
   actions: HeroAction[];
   onEditDetails?: () => void;
-  /** Adds "Delete person" to the ⋯ menu (it opens the confirmation). */
+  onArchive?: () => void;
+  onRestore?: () => void;
   onDelete?: () => void;
   isDesktop: boolean;
 }) {
-  const more = <MoreMenu person={person} onEditDetails={onEditDetails} onDelete={onDelete} />;
+  const more = (
+    <MoreMenu
+      person={person}
+      onEditDetails={onEditDetails}
+      onArchive={onArchive}
+      onRestore={onRestore}
+      onDelete={onDelete}
+    />
+  );
 
   if (!isDesktop) {
     return (
@@ -198,6 +216,7 @@ function QuickRow({
   const count = links.length + actions.length;
   const itemCls =
     "group grid justify-items-center gap-1 rounded-xl text-[11px] font-semibold text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
+
   return (
     <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}>
       {links.map((c) =>
@@ -240,10 +259,14 @@ function QuickRow({
 function MoreMenu({
   person,
   onEditDetails,
+  onArchive,
+  onRestore,
   onDelete,
 }: {
   person: CrmPerson;
   onEditDetails?: () => void;
+  onArchive?: () => void;
+  onRestore?: () => void;
   onDelete?: () => void;
 }) {
   const next = useNextEvent();
@@ -273,6 +296,16 @@ function MoreMenu({
         {onEditDetails && (
           <DropdownMenuItem onSelect={onEditDetails}>
             <Pencil /> Edit details
+          </DropdownMenuItem>
+        )}
+        {onRestore && (
+          <DropdownMenuItem onSelect={onRestore}>
+            <RotateCcw /> Restore contact
+          </DropdownMenuItem>
+        )}
+        {onArchive && (
+          <DropdownMenuItem onSelect={onArchive}>
+            <Archive /> Archive contact
           </DropdownMenuItem>
         )}
         {onDelete && (

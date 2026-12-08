@@ -31,7 +31,7 @@ import { localDate } from "@/lib/dates";
 import type { MissedEventNote } from "@/stores/attendanceStore";
 import { useCustomerPipelineStore } from "./customerPipeline/store";
 import { useCustomerColumns } from "./customerPipeline/hooks";
-import type { CustomerMove, ListEntry } from "./customerPipeline/types";
+import type { CustomerMove } from "./customerPipeline/types";
 import { useStageNames } from "./stageNames/hooks";
 import { defaultStageNames, type StageNames } from "./stageNames/names";
 import { usePipelineStore } from "./pipeline/store";
@@ -77,7 +77,6 @@ export interface MyDayInput {
   learning: readonly Learning[];
   pipelineMoves: readonly PipelineMove[];
   customerMoves: readonly CustomerMove[];
-  entries: readonly ListEntry[];
   missedNotes: readonly MissedEventNote[];
   /** The viewer's boards, for column names (others fall back to the band). */
   recruitingColumns?: readonly PipelineColumn<string>[];
@@ -99,7 +98,6 @@ export function myDayItems(input: MyDayInput): MyDayItem[] {
   const nameOf = (id: string | null | undefined, fallback = "someone") =>
     id === me ? "yourself" : ((id && people.get(id)?.name) ?? fallback);
   const eventName = new Map(input.events.map((e) => [e.id, e.name] as const));
-  const entries = new Map(input.entries.map((e) => [e.id, e] as const));
   const recruitingCols = new Map((input.recruitingColumns ?? []).map((c) => [c.id, c]));
   const customerCols = new Map((input.customerColumns ?? []).map((c) => [c.id, c]));
   const out: MyDayItem[] = [];
@@ -179,9 +177,9 @@ export function myDayItems(input: MyDayInput): MyDayItem[] {
   // Customer pipeline moves you made.
   for (const m of input.customerMoves) {
     if (m.movedBy !== me || !isToday(m.movedAt)) continue;
-    const entry = entries.get(m.entryId);
-    if (!entry) continue;
-    const name = entry.name;
+    const contact = people.get(m.entryId);
+    if (!contact) continue;
+    const name = contact.name;
     const label =
       customerCols.get(m.to)?.label ??
       (input.customerStages ?? defaultStageNames("customer")).band(m.band);
@@ -193,21 +191,7 @@ export function myDayItems(input: MyDayInput): MyDayItem[] {
           ? `Started ${name} on the customer pipeline (${label})`
           : `Moved ${name} to ${label} on the customer pipeline`,
       at: m.movedAt,
-      personId: m.createdCustomerId ?? entry.customerId ?? undefined,
-    });
-  }
-
-  // Names you added to a list (yours or a downline's).
-  for (const e of input.entries) {
-    if (e.addedBy !== me || !isToday(e.createdAt)) continue;
-    push({
-      id: `entry:${e.id}`,
-      kind: "list",
-      text:
-        e.ownerId === me
-          ? `Added ${e.name} to your list`
-          : `Added ${e.name} to ${nameOf(e.ownerId, "a teammate")}'s list`,
-      at: e.createdAt,
+      personId: contact.id,
     });
   }
 
@@ -327,7 +311,6 @@ export function useMyDay(): MyDayItem[] {
   const learning = useCrmStore((s) => s.learning);
   const pipelineMoves = usePipelineStore((s) => s.moves);
   const customerMoves = useCustomerPipelineStore((s) => s.moves);
-  const entries = useCustomerPipelineStore((s) => s.entries);
   const missedNotes = useAttendanceStore((s) => s.missedNotes);
   const candidate = viewer?.role === "candidate";
   const recruitingColumns = usePipelineColumns(candidate ? undefined : me);
@@ -349,7 +332,6 @@ export function useMyDay(): MyDayItem[] {
             learning,
             pipelineMoves,
             customerMoves,
-            entries,
             missedNotes,
             recruitingColumns,
             customerColumns,
@@ -368,7 +350,6 @@ export function useMyDay(): MyDayItem[] {
       learning,
       pipelineMoves,
       customerMoves,
-      entries,
       missedNotes,
       recruitingColumns,
       customerColumns,

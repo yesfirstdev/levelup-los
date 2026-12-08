@@ -47,7 +47,7 @@ export const DAVID_HIDES = { personId: "3", stepId: "s-info3" };
 
 export interface Placement {
   personId: string;
-  /** Milestone code, step id, or "referral_source" (reached from Contact made). */
+  /** Milestone code, step id, "not_now", or "referral_source" (reached from Contact made). */
   column: string;
   enteredDaysAgo: number;
   /** First contact; defaults to the person's joinedDate. */
@@ -55,6 +55,9 @@ export interface Placement {
   /** Hot / Warm / Cold (src/data/rating.ts). */
   rating?: ContactRating;
   source?: string;
+  /** Relative revisit offset in days from today when parked in `not_now` (negative = due now). */
+  revisitDays?: number;
+  revisitNote?: string;
   /**
    * The booked next step: a column on the owner's board, in `inDays` days
    * (0 = today, negative = overdue), at `time` ("HH:MM") if given. A column
@@ -225,6 +228,7 @@ export function pipelineSeedPlan(): Plan {
 
   const people: CrmPerson[] = [];
   const placements: Placement[] = [...EXISTING];
+  const TIERS = ["A", "B", "C"] as const;
   NAMES.forEach((name, i) => {
     const id = String(500 + i);
     const owner = weighted(OWNERS);
@@ -241,14 +245,22 @@ export function pipelineSeedPlan(): Plan {
             : 14 + Math.floor(rng() * 32);
     const contact = entered + gap;
     const fresh = entered < 13;
+    const rating: ContactRating | undefined =
+      fresh && rng() < 0.1
+        ? "hot"
+        : !fresh && i % 5 === 0
+          ? "cold"
+          : i % 4 === 0
+            ? "warm"
+            : undefined;
+    const source = rng() < 0.5 ? pick(SOURCES) : undefined;
     placements.push({
       personId: id,
       column,
       enteredDaysAgo: entered,
       contactDaysAgo: contact,
-      // Same draws as before ratings had three values; older cards cool off.
-      rating: fresh && rng() < 0.1 ? "hot" : !fresh && i % 5 === 0 ? "cold" : undefined,
-      source: rng() < 0.5 ? pick(SOURCES) : undefined,
+      rating,
+      source,
       // Some booked steps are due today or overdue (-2 to 3 days).
       next:
         fresh && rng() < 0.6
@@ -260,6 +272,10 @@ export function pipelineSeedPlan(): Plan {
       name,
       bizClass: "prospect",
       sponsorId: owner,
+      ownerId: owner,
+      listTier: TIERS[i % TIERS.length],
+      ...(rating ? { rating } : {}),
+      ...(source ? { howKnown: source } : {}),
       pipelineStage: "prospect",
       joinedDate: ago(contact),
       ...(CITY[owner] && rng() < 0.6 ? { location: CITY[owner] } : {}),
@@ -274,12 +290,70 @@ export function pipelineSeedPlan(): Plan {
       name: r.name,
       bizClass: "prospect",
       sponsorId: "1",
+      ownerId: "1",
+      listTier: r.referredBy ? "C" : "A",
+      ...(r.place.rating ? { rating: r.place.rating } : {}),
+      ...(r.place.source ? { howKnown: r.place.source } : {}),
       pipelineStage: "prospect",
       joinedDate: ago(r.joined),
       location: CITY["1"],
       ...(r.referredBy ? { referredBy: r.referredBy } : {}),
     });
   }
+
+  // Two recruiting Not now demo cards (one ready to revisit, one future revisit).
+  const REVISIT_DEMOS = [
+    {
+      id: "574",
+      name: "Caleb Moss",
+      sponsorId: "1",
+      listTier: "A" as const,
+      rating: "warm" as const,
+      source: "Old coworker",
+      joined: 48,
+      enteredDaysAgo: 45,
+      revisitDays: -4,
+      revisitNote: "Wrapping up busy tax season — ready for another look",
+    },
+    {
+      id: "575",
+      name: "Tessa Bell",
+      sponsorId: "1",
+      listTier: "B" as const,
+      rating: "hot" as const,
+      source: "Church",
+      joined: 22,
+      enteredDaysAgo: 15,
+      revisitDays: 40,
+      revisitNote: "Moving to town next month",
+    },
+  ];
+  for (const r of REVISIT_DEMOS) {
+    placements.push({
+      personId: r.id,
+      column: "not_now",
+      enteredDaysAgo: r.enteredDaysAgo,
+      contactDaysAgo: r.joined,
+      rating: r.rating,
+      source: r.source,
+      revisitDays: r.revisitDays,
+      revisitNote: r.revisitNote,
+    });
+    people.push({
+      id: r.id,
+      name: r.name,
+      bizClass: "prospect",
+      sponsorId: r.sponsorId,
+      ownerId: r.sponsorId,
+      listTier: r.listTier,
+      rating: r.rating,
+      howKnown: r.source,
+      pipelineStage: "prospect",
+      joinedDate: ago(r.joined),
+      location: CITY[r.sponsorId],
+    });
+  }
+
   const zane = placements.findIndex((pl) => pl.personId === JAMAL_REFERRAL_SOURCE.personId);
   if (zane >= 0) placements[zane] = JAMAL_REFERRAL_SOURCE;
 

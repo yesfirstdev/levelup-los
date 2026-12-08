@@ -63,8 +63,7 @@ async function signInApp(name: Who): Promise<void> {
   expect(useRemoteStore.getState().phase).toBe("ready");
 }
 
-const rayId = () =>
-  useCustomerPipelineStore.getState().entries.find((e) => e.name === "Ray Dunn")!.id;
+const rayId = () => usePeopleStore.getState().people.find((p) => p.name === "Ray Dunn")!.id;
 
 beforeAll(() => {
   expect(IS_SUPABASE).toBe(true);
@@ -96,46 +95,43 @@ describe("referrals", () => {
     expect(andre.data?.referred_by).toBe("205");
   });
 
-  it("a name added with who referred them, changed and undone, is saved each time", async () => {
+  it("a contact added with who referred them, changed and undone, is saved each time", async () => {
     await signInApp("jamal");
     const jamal = await login("jamal");
     const ray = rayId();
     const r = addListEntry({
       name: `Toni Dunn ${stamp}`,
       ownerId: "4",
-      referredBy: { kind: "entry", id: ray },
+      referredBy: { kind: "person", id: ray },
     });
     if (!r.ok) throw new Error(r.error);
     const id = r.entry.id;
-    cleanup.push(() =>
-      must(adminClient().from("list_entries").delete().eq("id", id), "list entry"),
+    const admin = adminClient();
+    cleanup.push(
+      () => must(admin.from("activity").delete().eq("related_person_id", id), "activity"),
+      () => must(admin.from("people").delete().eq("id", id), "unified contact"),
     );
     await whenIdle();
     const row = async () =>
-      (
-        await jamal
-          .from("list_entries")
-          .select("referred_by, referred_by_entry")
-          .eq("id", id)
-          .single()
-      ).data;
-    expect(await row()).toEqual({ referred_by: null, referred_by_entry: ray });
+      (await jamal.from("people").select("referred_by").eq("id", id).single()).data?.referred_by ??
+      null;
+    expect(await row()).toBe(ray);
 
-    const changed = setReferredBy({ kind: "entry", id }, { kind: "person", id: "21" });
+    const changed = setReferredBy({ kind: "person", id }, { kind: "person", id: "21" });
     if (!changed.ok) throw new Error(changed.error);
     await whenIdle();
-    expect(await row()).toEqual({ referred_by: "21", referred_by_entry: null });
+    expect(await row()).toBe("21");
 
     changed.undo();
     await whenIdle();
-    expect(await row()).toEqual({ referred_by: null, referred_by_entry: ray });
-    expect(currentReferralIndex(getViewer()).count({ kind: "entry", id: ray })).toBe(1);
+    expect(await row()).toBe(ray);
+    expect(currentReferralIndex(getViewer()).count({ kind: "person", id: ray })).toBe(1);
 
     removeListEntry(id);
     await whenIdle();
   });
 
-  it("a prospect referred by a name on the list goes on the recruiting board", async () => {
+  it("a prospect referred by a customer-board contact goes on the recruiting board", async () => {
     await signInApp("jamal");
     const jamal = await login("jamal");
     const ray = rayId();
@@ -143,19 +139,20 @@ describe("referrals", () => {
       name: `Luis Park ${stamp}`,
       sponsorId: "4",
       column: NOT_CONTACTED,
-      referredBy: { kind: "entry", id: ray },
+      referredBy: { kind: "person", id: ray },
     });
     if (!r) throw new Error("not added");
     const id = r.person.id;
     const admin = adminClient();
     cleanup.push(
       () => must(admin.from("pipeline_moves").delete().eq("person_id", id), "moves"),
+      () => must(admin.from("pipeline_cards").delete().eq("person_id", id), "cards"),
       () => must(admin.from("activity").delete().eq("related_person_id", id), "activity"),
       () => must(admin.from("people").delete().eq("id", id), "prospect"),
     );
     await whenIdle();
-    const saved = await jamal.from("people").select("referred_by_entry").eq("id", id).single();
-    expect(saved.data?.referred_by_entry).toBe(ray);
+    const saved = await jamal.from("people").select("referred_by").eq("id", id).single();
+    expect(saved.data?.referred_by).toBe(ray);
     const card = await jamal
       .from("pipeline_cards")
       .select("column_id")
@@ -164,7 +161,7 @@ describe("referrals", () => {
     expect(card.data?.column_id).toBe(NOT_CONTACTED);
     expect(
       currentReferralIndex(getViewer())
-        .referralsOf({ kind: "entry", id: ray })
+        .referralsOf({ kind: "person", id: ray })
         .map((c) => c.personId),
     ).toContain(id);
     r.undo();

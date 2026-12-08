@@ -6,19 +6,27 @@
  * The board and the Log sheet write the same moves through movePipelineCard,
  * so a first meeting is counted once whichever way it was recorded.
  */
-import { usePeopleStore, type CrmPerson } from "@/stores/peopleStore";
+import {
+  isArchived,
+  isContact,
+  isTeamMember,
+  usePeopleStore,
+  type CrmPerson,
+  type ListTier,
+} from "@/stores/peopleStore";
 import { IS_SUPABASE } from "@/lib/config";
 import { localDate } from "@/lib/dates";
 import { serverSide } from "../remote";
 import { useRemoteStore } from "../remote/extras";
 import { updateChat } from "../chat/store";
 import type { Notification } from "../chat/types";
-import { addPerson, removePerson, updatePerson } from "../people";
+import { addPerson, getPerson, removePerson, updatePerson } from "../people";
 import { logContact, removeContact } from "../crm";
 import { getViewer } from "../session";
 import type { ContactRating } from "../rating";
-import { linksFor, type Ref } from "../referrals/rules";
-import { visibleIdSet } from "../access";
+import { type Ref } from "../referrals/rules";
+import { contactOwnerId } from "../access";
+import { canEditContactFor, canEditRecruitingFor, getUplinePrivacyMap } from "../uplinePrivacy";
 import { getBoardDef } from "../stageNames/hooks";
 import { customerPipeline, updateCustomerPipeline } from "../customerPipeline/store";
 import {
@@ -27,6 +35,8 @@ import {
   type CustomerStepBand,
 } from "../customerPipeline/types";
 import { pipeline, updatePipeline } from "./store";
+import { rememberMoveRevisit } from "./revisitStash";
+import { validCheckInSet, type CheckInMonths } from "./checkIns";
 import {
   bandIndex,
   bandOf,
@@ -38,15 +48,16 @@ import {
   columnsFor,
   implicitCard,
   implicitRegisteredCard,
-  isMilestone,
   isRegisteredPerson,
+  isRevisitOutcomeColumn,
   nextPosition,
   registrationPatch,
   reorderOwnSteps,
+  resolveRevisit,
+  revisitError,
   stepLabelError,
   validGoal,
   validTarget,
-  validateMove,
   validateProspectMove,
   validateRegisteredMove,
 } from "./rules";
@@ -56,7 +67,8 @@ import {
   type BoardDef,
   type BoardKind,
   type ConversionTargets,
-  type MilestoneCode,
+  type CustomerConversionTargets,
+  type MoveRevisitOptions,
   type PipelineCard,
   type PipelineColumn,
   type PipelineMove,
@@ -64,6 +76,7 @@ import {
   type RecruitingBand,
   type RecruitingStepBand,
   type StepHide,
+  type StepTargets,
 } from "./types";
 
 const now = () => new Date().toISOString();
@@ -98,9 +111,21 @@ function actor(): string | null {
 }
 
 function visiblePerson(id: string): CrmPerson | undefined {
-  const people = usePeopleStore.getState().people;
-  if (!visibleIdSet(people, getViewer()).has(id)) return undefined;
-  return people.find((p) => p.id === id);
+  return getPerson(id);
+}
+
+/** Nearest Tier-1 team member owning/sponsoring `person` (cycle-safe), else `fallback`. */
+function teamOwnerOf(person: CrmPerson, people: CrmPerson[], fallback: string): string {
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const seen = new Set<string>([person.id]);
+  let cur = isContact(person) ? contactOwnerId(person) : (person.sponsorId ?? null);
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const anc = byId.get(cur);
+    if (!anc || isTeamMember(anc)) return cur;
+    cur = contactOwnerId(anc);
+  }
+  return fallback;
 }
 
 /** Columns a card may move to: its owner's board and the viewer's board. */
@@ -109,8 +134,9 @@ function columnsForMove(person: CrmPerson, me: string): PipelineColumn[] {
   const people = usePeopleStore.getState().people;
   const def = getBoardDef("recruiting");
   const mine = columnsFor(chainOf(people, me, uplines()), steps, hides, def);
-  if (!person.sponsorId || person.sponsorId === me) return mine;
-  const theirs = columnsFor(chainOf(people, person.sponsorId, uplines()), steps, hides, def);
+  const owner = teamOwnerOf(person, people, me);
+  if (!owner || owner === me) return mine;
+  const theirs = columnsFor(chainOf(people, owner, uplines()), steps, hides, def);
   const ids = new Set(mine.map((c) => c.id));
   return [...mine, ...theirs.filter((c) => !ids.has(c.id))];
 }
@@ -166,56 +192,95 @@ export type MoveFailure =
 
 export type MoveResult =
   | { ok: true; move: PipelineMove; registered: boolean; undo: () => void }
-  | { ok: false; reason: MoveFailure };
+  | { ok: false; reason: MoveFailure; error?: string };
 
 /**
- * Move a card to a column (a milestone or a step on their owner's or your board) and record the move.
- *  - A prospect's card: moving into Registered makes them an apprentice from today (stage history and
- *    activity come from updatePerson) and returns `registered: true`. A prospect cannot go to a step
- *    after Registered.
- *  - A registered person's card (apprentice or IBO): only between Registered and the steps after it, in
- *    either direction (`validateRegisteredMove`); their class, stage history and start date never change,
- *    no registration is logged, `registered` is false. The move is recorded like any other (band
- *    `registered`); a card that was never stored is created by the first move (`from: null`).
- *  Undo removes the move and restores the card; it un-registers only a move that registered a prospect.
+ * Move a card to a column (a milestone, fixed column, or step on their owner's or your board) and record the move.
+ *  - Any active non-archived Contact (`contact`/`prospect`/`customer`) can move on the recruiting board.
+ *  - Moving into Registered makes them a Tier-1 apprentice from today (`ownerId = null`, `sponsorId = teamOwner`)
+ *    and returns `registered: true`. Contacts cannot go to a step after Registered until registered.
+ *  - A registered person's card (apprentice or IBO): only between Registered and the steps after it.
+ *  - Optional `opts` (`revisitAt`, `revisitNote`) are stored on `not_now`, `referral_source`, `not_interested`
+ *    (allowing same-column updates when revisit values change) and always cleared on `do_not_contact` & active columns.
+ *  Undo removes the move and restores the card (including prior revisit fields) and prior person state.
  */
-export function movePipelineCard(personId: string, to: string): MoveResult {
+export function movePipelineCard(
+  personId: string,
+  to: string,
+  opts?: MoveRevisitOptions,
+): MoveResult {
+  const viewer = getViewer();
   const me = actor();
-  if (!me) return { ok: false, reason: "no-access" };
+  if (!me || !viewer) return { ok: false, reason: "no-access" };
   const person = visiblePerson(personId);
-  if (!person) return { ok: false, reason: "not-found" };
+  if (!person || isArchived(person)) return { ok: false, reason: "not-found" };
   const registeredPerson = isRegisteredPerson(person);
-  if (person.bizClass !== "prospect" && !registeredPerson)
-    return { ok: false, reason: "not-a-prospect" };
+  // Nobody moves their own card: a registered person can see theirs but not change it.
+  if (registeredPerson && personId === me) return { ok: false, reason: "no-access" };
+  if (!isContact(person) && !registeredPerson) return { ok: false, reason: "not-a-prospect" };
+  const people = usePeopleStore.getState().people;
+  const privacy = getUplinePrivacyMap();
   const { card, stored } = cardOf(person);
+  if (!registeredPerson) {
+    if (!canEditRecruitingFor(viewer, person, privacy, people)) {
+      return { ok: false, reason: "no-access" };
+    }
+    if (
+      !stored &&
+      (person.bizClass === "contact" || person.bizClass === "customer") &&
+      !canEditContactFor(viewer, person, privacy, people)
+    ) {
+      return { ok: false, reason: "no-access" };
+    }
+  }
+  if (isRevisitOutcomeColumn(to)) {
+    const rErr = revisitError(opts);
+    if (rErr) return { ok: false, reason: "unknown-column", error: rErr };
+  }
   const columns = columnsForMove(person, me);
   const check = registeredPerson
     ? validateRegisteredMove(stored ? card : undefined, to, columns)
-    : validateProspectMove(card, to, columns);
+    : validateProspectMove(card, to, columns, opts, stored);
   if (!check.ok) return check;
+  const { revisitAt, revisitNote } = resolveRevisit(to, opts);
   const at = now();
+  const registered = to === "registered" && !registeredPerson;
+  const teamOwner = teamOwnerOf(person, people, me);
+  const moveOwner = registered
+    ? teamOwner
+    : isContact(person)
+      ? (contactOwnerId(person) ?? me)
+      : (person.sponsorId ?? me);
   const move: PipelineMove = {
     id: crypto.randomUUID(),
     personId,
-    ownerId: person.sponsorId ?? me,
-    from: registeredPerson && !stored ? null : card.column,
+    ownerId: moveOwner,
+    from: stored ? card.column : null,
     to,
     milestone: check.to.band,
     movedAt: at,
     movedBy: me,
   };
+  rememberMoveRevisit(move.id, { revisitAt, revisitNote });
   putCard({
     ...card,
     column: to,
     enteredAt: at,
+    revisitAt,
+    revisitNote,
     updatedAt: at,
   });
   updatePipeline((s) => ({ moves: [...s.moves, move] }));
-  const registered = to === "registered" && !registeredPerson;
-  const before = { businessStartDate: person.businessStartDate };
+  const before = {
+    bizClass: person.bizClass,
+    ownerId: person.ownerId ?? null,
+    sponsorId: person.sponsorId ?? null,
+    pipelineStage: person.pipelineStage,
+    businessStartDate: person.businessStartDate,
+  };
   if (registered) {
     // Real accounts: move_pipeline_card() registers them (and logs the activity).
-    const register = () => updatePerson(personId, registrationPatch(localDate()));
+    const register = () => updatePerson(personId, registrationPatch(localDate(), teamOwner));
     if (IS_SUPABASE) serverSide(register);
     else register();
   }
@@ -227,12 +292,14 @@ export function movePipelineCard(personId: string, to: string): MoveResult {
       removeMoves([move.id]);
       restoreCard(personId, stored ? card : null);
       if (registered) {
-        // Real accounts: deleting the move puts them back to prospect in the
+        // Real accounts: deleting the move puts them back to their prior class in the
         // database (pipeline_moves_after_delete), in the same statement.
         const unregister = () =>
           updatePerson(personId, {
-            bizClass: "prospect",
-            pipelineStage: "prospect",
+            bizClass: before.bizClass,
+            ownerId: before.ownerId,
+            sponsorId: before.sponsorId,
+            pipelineStage: before.pipelineStage,
             businessStartDate: before.businessStartDate,
           });
         if (IS_SUPABASE) serverSide(unregister);
@@ -242,7 +309,7 @@ export function movePipelineCard(personId: string, to: string): MoveResult {
   };
 }
 
-/** Create a card (and its first move) for a prospect who has none yet. */
+/** Create a card (and its first move) for a contact who has none yet. */
 function createCard(
   person: CrmPerson,
   me: string,
@@ -256,38 +323,50 @@ function createCard(
     personId: person.id,
     column,
     enteredAt: at,
-    rating: null,
-    source: null,
+    rating: person.rating ?? null,
+    source: person.howKnown ?? null,
     droppedAt: null,
+    revisitAt: null,
+    revisitNote: null,
     updatedAt: at,
     ...extra,
   };
   const move: PipelineMove = {
     id: crypto.randomUUID(),
     personId: person.id,
-    ownerId: person.sponsorId ?? me,
+    ownerId: (isContact(person) ? contactOwnerId(person) : person.sponsorId) ?? me,
     from: null,
     to: column,
     milestone: band,
     movedAt: at,
     movedBy: me,
   };
+  rememberMoveRevisit(move.id, {
+    revisitAt: card.revisitAt ?? null,
+    revisitNote: card.revisitNote ?? null,
+  });
   putCard(card);
   updatePipeline((s) => ({ moves: [...s.moves, move] }));
   return { card, move };
 }
 
 /**
- * Log sheet "New contact": put the new prospect on the board in Contact made.
+ * Log sheet "New contact": put the new contact on the board in Contact made.
  * Returns the undo (or null when there's nothing to do).
  */
 export function startPipelineCard(
   personId: string,
   opts: { source?: string | null; rating?: ContactRating | null } = {},
 ): (() => void) | null {
+  const viewer = getViewer();
   const me = actor();
   const person = me ? visiblePerson(personId) : undefined;
-  if (!me || !person || person.bizClass !== "prospect") return null;
+  if (!me || !viewer || !person || !isContact(person) || isArchived(person)) return null;
+  if (
+    !canEditRecruitingFor(viewer, person, getUplinePrivacyMap(), usePeopleStore.getState().people)
+  ) {
+    return null;
+  }
   if (pipeline().cards.some((c) => c.personId === personId)) return null;
   const r = createCard(person, me, "contact", {
     source: opts.source?.trim() || null,
@@ -311,23 +390,41 @@ export function addPipelineProspect(input: {
   source?: string;
   sponsorId?: string;
   column?: string;
+  listTier?: ListTier;
   /** Hot / Warm / Cold (null: not rated). */
   rating?: ContactRating | null;
-  /** Who referred them (a person or a name on a list; src/data/referrals). */
-  referredBy?: Ref | null;
+  /** Who referred them (a Ref or person id; src/data/referrals). */
+  referredBy?: Ref | string | null;
 }): { person: CrmPerson; undo: () => void } | null {
+  const viewer = getViewer();
   const me = actor();
   const name = input.name.trim();
-  if (!me || !name) return null;
+  if (!me || !viewer || !name) return null;
+  const sponsorId = input.sponsorId ?? me;
+  const privacy = getUplinePrivacyMap();
+  if (
+    sponsorId !== me &&
+    ((privacy.get(sponsorId)?.recruitingAccess ?? "edit") !== "edit" ||
+      (privacy.get(sponsorId)?.contactsAccess ?? "edit") !== "edit")
+  ) {
+    return null;
+  }
   const today = localDate();
+  const referredById =
+    typeof input.referredBy === "string" ? input.referredBy : (input.referredBy?.id ?? null);
   const person = addPerson({
     name,
     bizClass: "prospect",
-    sponsorId: input.sponsorId ?? me,
+    ownerId: sponsorId,
+    sponsorId,
+    listTier: input.listTier ?? "B",
+    rating: input.rating ?? undefined,
+    howKnown: input.source?.trim() || undefined,
+    addedBy: me,
     joinedDate: today,
     ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
     ...(input.source?.trim() ? { notes: `Met: ${input.source.trim()}` } : {}),
-    ...(input.referredBy ? linksFor(input.referredBy) : {}),
+    ...(referredById ? { referredBy: referredById } : {}),
   });
   const column = input.column ?? "contact";
   // Someone not contacted yet has no contact to log.
@@ -350,19 +447,19 @@ export function addPipelineProspect(input: {
   };
 }
 
-/** The card's current band for a prospect (Contact made when there's no card). */
+/** The card's current band for a contact (Contact made when there's no card). */
 function currentBand(person: CrmPerson): RecruitingBand {
   const { card } = cardOf(person);
   return bandOf(card.column, pipeline().steps) ?? "contact";
 }
 
 /**
- * Log sheet "Showed the plan": move the prospect to First plan, unless they
+ * Log sheet "Showed the plan": move the contact to First plan, unless they
  * are already there or further. Returns null when nothing moves.
  */
 export function recordShowedPlan(personId: string): MoveResult | null {
   const person = visiblePerson(personId);
-  if (!person || person.bizClass !== "prospect") return null;
+  if (!person || !isContact(person) || isArchived(person)) return null;
   if (bandIndex(currentBand(person)) >= bandIndex("first_plan")) return null;
   const r = movePipelineCard(personId, "first_plan");
   return r.ok ? r : null;
@@ -371,7 +468,7 @@ export function recordShowedPlan(personId: string): MoveResult | null {
 /** Would "Showed the plan" move this person? (For the form's hint.) */
 export function showedPlanMoves(personId: string): boolean {
   const person = usePeopleStore.getState().people.find((p) => p.id === personId);
-  if (!person || person.bizClass !== "prospect") return false;
+  if (!person || !isContact(person) || isArchived(person)) return false;
   return bandIndex(currentBand(person)) < bandIndex("first_plan");
 }
 
@@ -383,26 +480,49 @@ export function updatePipelineCard(
   personId: string,
   patch: Partial<Pick<PipelineCard, "rating" | "source">>,
 ): (() => void) | null {
+  const viewer = getViewer();
   const person = actor() ? visiblePerson(personId) : undefined;
-  if (!person || person.bizClass !== "prospect") return null;
+  if (!viewer || !person || !isContact(person) || isArchived(person)) return null;
+  if (
+    !canEditRecruitingFor(viewer, person, getUplinePrivacyMap(), usePeopleStore.getState().people)
+  ) {
+    return null;
+  }
   const { card } = cardOf(person);
+  const prevPersonRating = person.rating;
   putCard({ ...card, ...patch, updatedAt: now() });
+  if ("rating" in patch) {
+    updatePerson(personId, { rating: patch.rating ?? undefined });
+  }
   const before = Object.fromEntries(
     Object.keys(patch).map((k) => [k, card[k as keyof PipelineCard]]),
   ) as Partial<PipelineCard>;
   return () => {
     const cur = pipeline().cards.find((c) => c.personId === personId);
     if (cur) putCard({ ...cur, ...before, updatedAt: now() });
+    if ("rating" in patch) {
+      updatePerson(personId, { rating: prevPersonRating });
+    }
   };
 }
 
 /**
- * Take a card off the board ("not now"); the person stays what they are (a prospect, or registered)
+ * Take a card off the board ("not now"); the person stays what they are (a contact, or registered)
  * and their moves still count. Returns the undo.
  */
 export function dropPipelineCard(personId: string): (() => void) | null {
-  const person = actor() ? visiblePerson(personId) : undefined;
-  if (!person || (person.bizClass !== "prospect" && !isRegisteredPerson(person))) return null;
+  const viewer = getViewer();
+  const me = actor();
+  const person = me ? visiblePerson(personId) : undefined;
+  if (!viewer || !me || !person || isArchived(person)) return null;
+  if (!isContact(person) && !isRegisteredPerson(person)) return null;
+  if (isRegisteredPerson(person) && personId === me) return null; // never their own card
+  if (
+    isContact(person) &&
+    !canEditRecruitingFor(viewer, person, getUplinePrivacyMap(), usePeopleStore.getState().people)
+  ) {
+    return null;
+  }
   const { card, stored } = cardOf(person);
   if (card.droppedAt) return null;
   putCard({ ...card, droppedAt: now(), updatedAt: now() });
@@ -411,8 +531,17 @@ export function dropPipelineCard(personId: string): (() => void) | null {
 
 /** Put a dropped card back where it was. */
 export function restorePipelineCard(personId: string): void {
-  const person = actor() ? visiblePerson(personId) : undefined;
-  if (!person) return;
+  const viewer = getViewer();
+  const me = actor();
+  const person = me ? visiblePerson(personId) : undefined;
+  if (!viewer || !me || !person || isArchived(person)) return;
+  if (isRegisteredPerson(person) && personId === me) return; // never their own card
+  if (
+    isContact(person) &&
+    !canEditRecruitingFor(viewer, person, getUplinePrivacyMap(), usePeopleStore.getState().people)
+  ) {
+    return;
+  }
   const stored = pipeline().cards.find((c) => c.personId === personId);
   if (stored?.droppedAt) putCard({ ...stored, droppedAt: null, updatedAt: now() });
 }
@@ -598,7 +727,16 @@ export function showPipelineStep(stepId: string, kind: BoardKind = "recruiting")
 // Team goal and conversion targets (yours, for your team; null = inherit)
 // ---------------------------------------------------------------------------
 
-function patchSetting(patch: { mg1Goal?: number | null; targets?: ConversionTargets | null }) {
+function patchSetting(patch: {
+  mg1Goal?: number | null;
+  customerMeetingGoal?: number | null;
+  personalMg1Goal?: number | null;
+  personalCustomerMeetingGoal?: number | null;
+  targets?: ConversionTargets | null;
+  customerTargets?: CustomerConversionTargets | null;
+  stepTargets?: StepTargets | null;
+  checkIns?: CheckInMonths | null;
+}) {
   const me = actor();
   if (!me) return false;
   updatePipeline((s) => {
@@ -606,7 +744,13 @@ function patchSetting(patch: { mg1Goal?: number | null; targets?: ConversionTarg
     const next = {
       personId: me,
       mg1Goal: prev?.mg1Goal ?? null,
+      customerMeetingGoal: prev?.customerMeetingGoal ?? null,
+      personalMg1Goal: prev?.personalMg1Goal ?? null,
+      personalCustomerMeetingGoal: prev?.personalCustomerMeetingGoal ?? null,
       targets: prev?.targets ?? null,
+      customerTargets: prev?.customerTargets ?? null,
+      stepTargets: prev?.stepTargets ?? null,
+      checkIns: prev?.checkIns ?? null,
       ...patch,
       updatedAt: now(),
     };
@@ -619,16 +763,88 @@ function patchSetting(patch: { mg1Goal?: number | null; targets?: ConversionTarg
   return true;
 }
 
-/** Your team's first-meeting goal per month (null: use your upline's). */
+/** Your team's recruiting first-meeting goal per month (null: use your upline's). */
 export function setTeamGoal(goal: number | null): boolean {
   if (goal !== null && !validGoal(goal)) return false;
   return patchSetting({ mg1Goal: goal });
 }
 
-/** Your team's conversion targets (null: use your upline's). */
+/** Your own personal recruiting first-meeting goal per month (null: unset). */
+export function setPersonalRecruitingGoal(goal: number | null): boolean {
+  if (goal !== null && !validGoal(goal)) return false;
+  return patchSetting({ personalMg1Goal: goal });
+}
+
+/** Your team's customer first-meeting goal per month (null: use your upline's). */
+export function setCustomerTeamGoal(goal: number | null): boolean {
+  if (goal !== null && !validGoal(goal)) return false;
+  return patchSetting({ customerMeetingGoal: goal });
+}
+
+/** Your own personal customer first-meeting goal per month (null: unset). */
+export function setPersonalCustomerGoal(goal: number | null): boolean {
+  if (goal !== null && !validGoal(goal)) return false;
+  return patchSetting({ personalCustomerMeetingGoal: goal });
+}
+
+/** Set either Team or Personal monthly meeting goal for Customer or Recruiting pipeline. */
+export function setPipelineGoal(
+  board: BoardKind,
+  kind: "team" | "personal",
+  goal: number | null,
+): boolean {
+  if (board === "customer") {
+    return kind === "personal" ? setPersonalCustomerGoal(goal) : setCustomerTeamGoal(goal);
+  }
+  return kind === "personal" ? setPersonalRecruitingGoal(goal) : setTeamGoal(goal);
+}
+
+/** Your team's recruiting conversion targets (null: use your upline's). */
 export function setConversionTargets(targets: ConversionTargets | null): boolean {
   if (targets && !Object.values(targets).every(validTarget)) return false;
   return patchSetting({ targets });
+}
+
+/** Your team's customer pipeline conversion targets (null: use your upline's). */
+export function setCustomerConversionTargets(targets: CustomerConversionTargets | null): boolean {
+  if (targets && !Object.values(targets).every(validTarget)) return false;
+  return patchSetting({ customerTargets: targets });
+}
+
+/** Set or clear a per-step conversion target override (1..100, or null to revert to auto/inherited). */
+export function setStepConversionTarget(columnId: string, target: number | null): boolean {
+  const me = actor();
+  if (!me || !columnId.trim()) return false;
+  if (target !== null && !validTarget(target)) return false;
+  const prev = pipeline().settings.find((x) => x.personId === me)?.stepTargets ?? null;
+  const next: StepTargets = prev ? { ...prev } : {};
+  if (target === null) {
+    delete next[columnId];
+  } else {
+    next[columnId] = target;
+  }
+  return patchSetting({ stepTargets: Object.keys(next).length > 0 ? next : null });
+}
+
+/** Clear your own custom per-step conversion targets (optionally limited to specific column ids). */
+export function resetStepConversionTargets(columnIds?: readonly string[]): boolean {
+  const me = actor();
+  if (!me) return false;
+  const prev = pipeline().settings.find((x) => x.personId === me)?.stepTargets ?? null;
+  if (!prev) return true;
+  if (!columnIds) return patchSetting({ stepTargets: null });
+  const next: StepTargets = { ...prev };
+  for (const id of columnIds) delete next[id];
+  return patchSetting({ stepTargets: Object.keys(next).length > 0 ? next : null });
+}
+
+/**
+ * Your four prospect check-in intervals, in months, for you and your team
+ * (null: use your upline's). All four are saved together.
+ */
+export function setCheckInMonths(months: CheckInMonths | null): boolean {
+  if (months && !validCheckInSet(months)) return false;
+  return patchSetting({ checkIns: months ? { ...months } : null });
 }
 
 // ---------------------------------------------------------------------------

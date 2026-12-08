@@ -38,6 +38,7 @@ import type { TeamLook } from "@/data/teamLook/types";
 import { sanitizeEntries, useStageNamesStore } from "@/data/stageNames/store";
 import { isStageKey, isStagePipeline, type StageNameEntry } from "@/data/stageNames/rules";
 import { useInheritedStageNames, type InheritedStageName } from "@/data/stageNames/inherited";
+import type { UplinePrivacy } from "@/data/uplinePrivacy/types";
 import {
   activityBinding,
   attendanceBinding,
@@ -54,9 +55,16 @@ import {
   teamBinding,
   homeLayoutBinding,
   stageNamesBinding,
+  uplinePrivacyBinding,
 } from "./bindings";
 import { replaceStore } from "./engine";
-import { useRemoteStore, type ChainEntry, type DirectoryEntry, type RsvpCounts } from "./extras";
+import {
+  useRemoteStore,
+  type ChainEntry,
+  type DirectoryEntry,
+  type MonthlySalesTotal,
+  type RsvpCounts,
+} from "./extras";
 import * as m from "./rows";
 import type { Row } from "./rows";
 
@@ -116,6 +124,10 @@ export interface CrmSnapshot {
   activity: ActivityEvent[];
   /** Team settings: deputies (yours, or the leaders you act for) and feature switches. */
   team: TeamData;
+  /** Upline privacy rows visible to you (yours + your visible team's). */
+  uplinePrivacy: UplinePrivacy[];
+  /** Aggregate monthly sales totals for Growth Path when downlines choose totals-only sales privacy. */
+  salesTotals: MonthlySalesTotal[];
   /** Your Home card layout (RLS: only your own row), by person id. */
   homeLayouts: Record<string, HomeLayout>;
   /** The team's look (the leader's background, glass, logo and colours); null when the workspace row is not readable. */
@@ -148,6 +160,20 @@ export interface Snapshot {
   rsvpCounts: Record<string, RsvpCounts>;
 }
 
+export async function fetchDownlineSalesTotals(
+  client: SupabaseClient,
+): Promise<MonthlySalesTotal[]> {
+  const { data, error } = await client.rpc("downline_monthly_sales_totals");
+  if (error) throw new Error(`downline_monthly_sales_totals: ${error.message}`);
+  return ((data ?? []) as Row[]).map((r) => ({
+    personId: String(r.person_id),
+    month: String(r.month),
+    totalPv: Number(r.total_pv ?? 0),
+    totalAmount: Number(r.total_amount ?? 0),
+    saleCount: Number(r.sale_count ?? 0),
+  }));
+}
+
 export async function fetchCrm(client: SupabaseClient, me: string): Promise<CrmSnapshot> {
   const all = (t: string, order: Order[], limit?: number) => fetchAll(client, t, order, { limit });
   const team = fetchTeam(client);
@@ -176,6 +202,8 @@ export async function fetchCrm(client: SupabaseClient, me: string): Promise<CrmS
     homeLayouts,
     eventCategories,
     series,
+    uplinePrivacy,
+    salesTotals,
   ] = await Promise.all([
     all("people", [["id", true]]),
     all("events", [
@@ -256,6 +284,8 @@ export async function fetchCrm(client: SupabaseClient, me: string): Promise<CrmS
       ["id", true],
     ]),
     all("event_series", [["id", true]]),
+    all("upline_privacy", [["person_id", true]]),
+    fetchDownlineSalesTotals(client),
   ]);
 
   const costList = costs.map((r) => m.costFromRow(r));
@@ -268,7 +298,7 @@ export async function fetchCrm(client: SupabaseClient, me: string): Promise<CrmS
   const mine = settings.find((r) => r.person_id === me);
 
   return {
-    people: people.map((r) => m.personFromRow(r)),
+    people: people.map((r) => m.personFromRow(r, me)),
     eventCategories: eventCategories.map((r) => m.eventCategoryFromRow(r)),
     events: events.map((r) => m.eventFromRow(r)),
     series: series.map((r) => m.seriesFromRow(r)),
@@ -289,6 +319,8 @@ export async function fetchCrm(client: SupabaseClient, me: string): Promise<CrmS
     schedules: schedules.map((r) => m.scheduleFromRow(r)),
     activity: activity.map((r) => m.activityFromRow(r, me)),
     team: await team,
+    uplinePrivacy: uplinePrivacy.map((r) => m.uplinePrivacyFromRow(r)),
+    salesTotals,
     homeLayouts: Object.fromEntries(homeLayouts.map((r) => m.homeLayoutFromRow(r))),
     look: await look,
   };
@@ -592,11 +624,7 @@ export async function fetchPipeline(client: SupabaseClient, me: string): Promise
  */
 export async function fetchCustomerPipeline(client: SupabaseClient): Promise<CustomerPipelineData> {
   const all = (t: string, order: Order[]) => fetchAll(client, t, order);
-  const [entries, steps, hides, cards, moves] = await Promise.all([
-    all("list_entries", [
-      ["created_at", true],
-      ["id", true],
-    ]),
+  const [steps, hides, cards, moves] = await Promise.all([
     all("customer_steps", [
       ["created_at", true],
       ["id", true],
@@ -612,7 +640,6 @@ export async function fetchCustomerPipeline(client: SupabaseClient): Promise<Cus
     ]),
   ]);
   return {
-    entries: entries.map((r) => m.listEntryFromRow(r)),
     steps: steps.map((r) => m.customerStepFromRow(r)),
     hides: hides.map((r) => m.customerHideFromRow(r)),
     cards: cards.map((r) => m.customerCardFromRow(r)),
@@ -657,8 +684,9 @@ export async function fetchSnapshot(client: SupabaseClient, me: string): Promise
 // ---------------------------------------------------------------------------
 
 export function applyCrm(s: CrmSnapshot): void {
-  // Deputies first: they widen what the client-side visibility rules show.
+  // Deputies and upline privacy first: they govern what client-side visibility rules show.
   replaceStore(teamBinding, s.team);
+  replaceStore(uplinePrivacyBinding, { rows: s.uplinePrivacy });
   replaceStore(peopleBinding, { people: s.people });
   replaceStore(eventCategoriesBinding, { categories: s.eventCategories });
   replaceStore(eventsBinding, { events: s.events, series: s.series });
@@ -682,6 +710,7 @@ export function applyCrm(s: CrmSnapshot): void {
   });
   replaceStore(activityBinding, { events: s.activity });
   replaceStore(homeLayoutBinding, { layouts: s.homeLayouts });
+  useRemoteStore.setState({ salesTotals: s.salesTotals });
   // The team's look is not written by the sync engine (only set_workspace_appearance() writes it).
   if (s.look) useTeamLookStore.setState({ look: s.look.look, workspaceId: s.look.workspaceId });
   setWorkspaceTimezone(s.look?.timezone);

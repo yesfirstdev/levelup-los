@@ -10,7 +10,6 @@ import {
   ChevronRight,
   MessageCircle,
   Phone,
-  Plus,
   Presentation,
   Repeat,
   ShoppingBag,
@@ -25,14 +24,12 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Button } from "@/components/ui/button";
 import { useIsDesktop } from "@/hooks/use-media-query";
 import { cn } from "@/lib/utils";
 import { EventFormDialog } from "@/modules/events/EventFormDialog";
 import {
   getLearning,
   getTeamChatId,
-  openLog,
   sendMessage,
   useCanManageEvents,
   useChatAccess,
@@ -301,7 +298,7 @@ function LogFlow({
       {step.view === "recruiting" && (
         <div className="grid gap-4">
           <OptionGrid
-            label="What happened"
+            label="Entry type"
             options={RECRUIT}
             value={step.kind}
             onChange={(kind) => setStep({ view: "recruiting", kind })}
@@ -321,7 +318,7 @@ function LogFlow({
       {step.view === "selling" && (
         <div className="grid gap-4">
           <OptionGrid
-            label="What happened"
+            label="Entry type"
             options={SELL}
             value={step.kind}
             onChange={(kind) => setStep({ view: "selling", kind })}
@@ -359,18 +356,4 @@ function LogFlow({
   );
 }
 
-/**
- * Teal "Log" button (desktop). Opens the Log sheet. The app shell shows the
- * one instance, at the far top right (AppShell's DesktopBar); pages don't add their own.
- */
-export function LogButton({ className }: { className?: string }) {
-  return (
-    <Button
-      className={className}
-      onClick={() => openLog()}
-      aria-label="Log learning, a check-in, a contact or a sale"
-    >
-      <Plus aria-hidden="true" /> Log
-    </Button>
-  );
-}
+export { LogButton } from "./LogButton";

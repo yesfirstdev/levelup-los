@@ -3,6 +3,7 @@ import type { BizClass } from "@/stores/peopleStore";
 
 /** Display label per stage. */
 export const STAGE_LABEL: Record<BizClass, string> = {
+  contact: "Contact",
   prospect: "Prospect",
   apprentice: "Apprentice",
   ibo: "IBO",
@@ -15,6 +16,7 @@ export const STAGE_CHIP_CLASS: Record<BizClass, string> = {
   apprentice: "bg-stage-apprentice-soft text-stage-apprentice-ink",
   prospect: "bg-stage-prospect-soft text-stage-prospect-ink",
   customer: "bg-stage-customer-soft text-stage-customer-ink",
+  contact: "bg-stage-contact-soft text-stage-contact-ink",
 };
 
 /**
@@ -41,6 +43,7 @@ export const STAGE_SOLID_CLASS: Record<BizClass, string> = {
   apprentice: "bg-stage-apprentice",
   prospect: "bg-stage-prospect",
   customer: "bg-stage-customer",
+  contact: "bg-stage-contact",
 };
 
 /** Semantic tones shared by ToneChip and ActionRow icons. */

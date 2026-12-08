@@ -43,7 +43,13 @@ import { joinWorkspace } from "./mutations";
 import { useFeature } from "../team/hooks";
 
 /** Notifications that don't come from chats (they stay when Chats is switched off). */
-const NOT_FROM_CHAT = new Set<string>(["stat_request", "stat_request_answered"]);
+const NOT_FROM_CHAT = new Set<string>([
+  "stat_request",
+  "stat_request_answered",
+  "task_assigned",
+  "feedback_reply",
+  "feedback_outcome",
+]);
 
 // ---------------------------------------------------------------------------
 // People in chat
@@ -79,7 +85,7 @@ export function useChatPeople(): Map<string, ChatPerson> {
     const role = new Map(members.map((m) => [m.personId, m.role]));
     const out = new Map<string, ChatPerson>();
     for (const p of people) {
-      if (p.bizClass === "customer") continue;
+      if (p.bizClass === "customer" || p.bizClass === "contact") continue;
       out.set(p.id, {
         id: p.id,
         name: p.name,
@@ -632,7 +638,14 @@ export function useNotifications(): Notification[] {
   return useMemo(
     () =>
       all
-        .filter((n) => n.recipientId === me && (access.eligible || n.type === "checkin_logged"))
+        .filter(
+          (n) =>
+            n.recipientId === me &&
+            (access.eligible ||
+              n.type === "checkin_logged" ||
+              n.type === "feedback_reply" ||
+              n.type === "feedback_outcome"),
+        )
         .filter((n) => chats || NOT_FROM_CHAT.has(n.type))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
     [all, me, access.eligible, chats],

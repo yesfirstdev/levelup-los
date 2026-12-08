@@ -271,7 +271,7 @@ insert into public.agent_audit (connection_id, person_id, workspace_id, tool, at
   (pg_temp.conn(3), 'agb', 'agw', 'whoami', now() - interval '181 days'),
   (pg_temp.conn(3), 'agb', 'agw', 'whoami', now() - interval '179 days'),
   (pg_temp.conn(3), 'agb', 'agw', 'whoami', now());
-select is(public.purge_agent_housekeeping(), '{"pairings": 2, "attempts": 1, "audit": 1}'::jsonb,
+select is(public.purge_agent_housekeeping(), '{"pairings": 2, "attempts": 1, "audit": 1, "oauth_codes": 0, "oauth_clients": 0}'::jsonb,
   'housekeeping reports what it removed: old used and expired pairings, old attempts, audit past 180 days');
 select is((select count(*)::int from public.agent_pairings), 2, 'a pairing used or expired within the day, and a live one, stay');
 select is((select count(*)::int from public.agent_pair_attempts), 1, 'a recent attempt stays');
