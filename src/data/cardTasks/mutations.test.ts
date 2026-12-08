@@ -15,8 +15,8 @@ vi.hoisted(() => {
   });
 });
 
+import { useChatStore } from "../chat/store";
 import { useCustomerPipelineStore } from "../customerPipeline/store";
-import type { ListEntry } from "../customerPipeline/types";
 import { removePerson } from "../people";
 import { removeListEntry } from "../customerPipeline/mutations";
 import { cardTasks, useCardTasksStore } from "./store";
@@ -42,36 +42,32 @@ const as = (id: string) =>
 const tasks = () => cardTasks().tasks;
 const notes = () => cardTasks().notes;
 
-const entry = (over: Partial<ListEntry> = {}): ListEntry => ({
-  id: "le-test",
-  ownerId: "4",
-  name: "Lee List",
-  howKnown: null,
-  phone: null,
-  email: null,
-  notes: null,
-  rating: null,
-  customerId: null,
-  prospectId: null,
-  referredBy: null,
-  referredByEntry: null,
-  addedBy: "4",
-  createdAt: "2026-11-01T10:00:00.000Z",
-  updatedAt: "2026-11-01T10:00:00.000Z",
-  ...over,
-});
 const LIST: CardRef = { board: "customer", id: "le-test" };
 
 beforeEach(() => {
-  usePeopleStore.setState({ people: seedPeople() });
+  usePeopleStore.setState({
+    people: [
+      ...seedPeople(),
+      {
+        id: "le-test",
+        name: "Lee List",
+        bizClass: "contact",
+        ownerId: "4",
+        sponsorId: "4",
+        listTier: "B",
+        addedBy: "4",
+        joinedDate: "2026-11-01",
+      },
+    ],
+  });
   useCustomerPipelineStore.setState({
-    entries: [entry()],
     cards: [],
     moves: [],
     steps: [],
     hides: [],
   });
   useCardTasksStore.setState({ tasks: [], notes: [] });
+  useChatStore.setState({ notifications: [] });
   as("1");
 });
 
@@ -298,15 +294,83 @@ describe("when a card's subject goes", () => {
     expect(notes()).toHaveLength(0);
   });
 
-  it("removing a list name takes its tasks and notes with it", () => {
+  it("archiving via removeListEntry hides the contact from card editing; deleting removes tasks and notes", () => {
     as("4");
     addCardTask(LIST, { title: "On the list" });
     addCardNote(LIST, "A note");
     addCardTask(PROSPECT, { title: "Kept" });
     removeListEntry("le-test");
+    expect(usePeopleStore.getState().getById("le-test")?.archivedAt).toBeTruthy();
+    expect(canEditCard(LIST)).toBe(false);
+    // Permanent removal cascades both customer and recruiting card tasks/notes.
+    removePerson("le-test");
     expect(tasks().map((t) => t.title)).toEqual(["Kept"]);
     expect(notes()).toHaveLength(0);
     removeCardFollowups({ entryId: "nothing" });
     expect(tasks()).toHaveLength(1);
+  });
+});
+
+describe("task assignment notifications (demo mode)", () => {
+  const assignedNotes = () =>
+    useChatStore.getState().notifications.filter((n) => n.type === "task_assigned");
+
+  it("notifies the assignee when someone else assigns them an open task, and not on self/unassigned", () => {
+    as("1");
+    // Self-assign and unassigned produce nothing
+    expect(addCardTask(PROSPECT, { title: "Self", assigneeId: "1" }).ok).toBe(true);
+    expect(addCardTask(PROSPECT, { title: "Unassigned" }).ok).toBe(true);
+    expect(assignedNotes()).toHaveLength(0);
+
+    // Assigning to card owner (Jamal, 4) notifies Jamal
+    const added = addCardTask(PROSPECT, { title: "Call Carlos", assigneeId: OWNER });
+    if (!added.ok) throw new Error("add failed");
+    expect(assignedNotes()).toHaveLength(1);
+    expect(assignedNotes()[0]).toMatchObject({
+      recipientId: OWNER,
+      actorId: "1",
+      refId: added.task.id,
+      readAt: null,
+    });
+
+    // Undo drops the notification
+    added.undo();
+    expect(assignedNotes()).toHaveLength(0);
+  });
+
+  it("updates, marks read on completion, and cleans up on reassignment or delete", () => {
+    as("1");
+    const added = addCardTask(PROSPECT, { title: "Follow up" });
+    if (!added.ok) throw new Error("add failed");
+    expect(assignedNotes()).toHaveLength(0);
+
+    // Assigning later notifies the owner
+    const assign = updateCardTask(added.task.id, { assigneeId: OWNER });
+    if (!assign.ok) throw new Error("update failed");
+    expect(assignedNotes()).toHaveLength(1);
+
+    // Reassigning away removes the previous assignee's notification
+    const take = updateCardTask(added.task.id, { assigneeId: "1" });
+    if (!take.ok) throw new Error("update failed");
+    expect(assignedNotes()).toHaveLength(0);
+    // Undoing reassignment restores it
+    take.undo();
+    expect(assignedNotes()).toHaveLength(1);
+
+    // Ticking marks it read
+    setTaskDone(added.task.id, true);
+    expect(assignedNotes()[0].readAt).not.toBeNull();
+
+    // Deleting removes it
+    removeCardTask(added.task.id);
+    expect(assignedNotes()).toHaveLength(0);
+  });
+
+  it("removes task notifications when the card subject is removed", () => {
+    as("1");
+    addCardTask(PROSPECT, { title: "Call", assigneeId: OWNER });
+    expect(assignedNotes()).toHaveLength(1);
+    removePerson("9");
+    expect(assignedNotes()).toHaveLength(0);
   });
 });

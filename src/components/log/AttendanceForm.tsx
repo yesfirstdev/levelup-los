@@ -22,7 +22,7 @@ import {
   useCurrentUser,
   useEvents,
   useVisibleAttendances,
-  useVisibleCustomers,
+  useVisibleContacts,
   useVisibleTeam,
   type AttendMode,
   withTime,
@@ -37,14 +37,14 @@ const DAYS_BACK = 14;
 
 /**
  * "Went to an event": who came (you, someone on your team or one of your
- * customers) to an event from the last two weeks, in person or virtually.
+ * contacts) to an event from the last two weeks, in person or virtually.
  * Counts toward their activity and ends a missed-event follow-up.
  */
 export function AttendanceForm({ initialPersonId }: { initialPersonId?: string }) {
   const user = useCurrentUser();
   const events = useEvents();
   const team = useVisibleTeam();
-  const customers = useVisibleCustomers();
+  const contacts = useVisibleContacts();
   const rows = useVisibleAttendances();
   const categoryOf = useCategoryOf();
   const recent = useMemo(() => {
@@ -55,12 +55,13 @@ export function AttendanceForm({ initialPersonId }: { initialPersonId?: string }
   const people = useMemo(() => {
     if (user.role === "candidate") return [];
     const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
-    // Your team first, then your customers (they count toward attendance too).
+    const seen = new Set(team.map((p) => p.id));
+    // Team first, then owned active contacts not already in team.
     return [
       ...team.filter((p) => p.id !== user.personId).sort(byName),
-      ...customers.filter((c) => c.ownerId === user.personId).sort(byName),
+      ...contacts.filter((c) => !seen.has(c.id) && c.ownerId === user.personId).sort(byName),
     ];
-  }, [team, customers, user]);
+  }, [team, contacts, user]);
 
   const [eventId, setEventId] = useState(recent[0]?.id ?? "");
   const [personId, setPersonId] = useState(

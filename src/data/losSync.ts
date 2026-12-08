@@ -46,7 +46,7 @@ export function syncLosEntries(people: CrmPerson[], entries: LosSyncEntry[]): Lo
   const byName = new Map<string, string[]>();
   for (const p of out) {
     if (p.losUid) byUid.set(p.losUid, p.id);
-    if (p.bizClass === "customer") continue;
+    if (p.bizClass === "customer" || p.bizClass === "contact") continue;
     byName.set(norm(p.name), [...(byName.get(norm(p.name)) ?? []), p.id]);
   }
   const entryNames = new Map<string, number>();

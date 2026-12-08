@@ -1,17 +1,21 @@
 import { storageKey } from "@/lib/brand";
-import { IS_LOCAL_DEMO } from "@/lib/config";
-import { Fragment, useState, type ReactNode } from "react";
+import { IS_LOCAL_DEMO, IS_SUPABASE } from "@/lib/config";
+import {
+  Fragment,
+  Suspense,
+  lazy,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   Bell,
-  BookOpen,
-  CalendarDays,
   ChevronsUpDown,
-  Contact,
   FileBarChart,
-  House,
   Info,
-  Library,
+  Lock,
   LockOpen,
   LogOut,
   Megaphone,
@@ -24,9 +28,8 @@ import {
   Settings,
   ShieldCheck,
   Sun,
-  User,
   UserCircle,
-  Wallet,
+  WifiOff,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -47,11 +50,11 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Logo, PersonAvatar, Sensitive } from "@/components/brand";
-import { LogButton, LogSheet } from "@/components/log/LogSheet";
-import { InviteHost } from "@/modules/invites/InviteHost";
-import { FeedbackDialog } from "@/components/feedback/FeedbackDialog";
+import { ErrorBoundary, Logo, PersonAvatar, Sensitive } from "@/components/brand";
+import { LogButton } from "@/components/log/LogButton";
 import { startFeedback, useFeedbackFlow } from "@/components/feedback/feedbackFlow";
+import { useInviteDialogStore } from "@/modules/invites/inviteDialogStore";
+import { usePlayerStore } from "@/modules/library/player/store";
 import { cn } from "@/lib/utils";
 import { THEME_OPTIONS, useTheme, type ThemePreference } from "@/lib/theme";
 import {
@@ -62,6 +65,7 @@ import {
   useCurrentUser,
   useEventsAttentionCount,
   useMe,
+  useUiStore,
   useUnreadChatsCount,
   useRecordMilestoneHistory,
   useUnreadInboxCount,
@@ -70,21 +74,29 @@ import { badgeText, useNavAccess } from "./access";
 import {
   CATEGORY_TAB,
   NAV_SECTIONS,
-  SECTION_LINKS,
-  STARTER_NAV,
   activeCategory,
   appPath,
-  inAny,
   itemActive,
-  underPath,
   type NavBadge,
+  type NavCategory,
   type NavItem,
   type NavLocation,
-  type NavSection,
 } from "./nav";
 import { ResetDemoDialog } from "./ResetDemoDialog";
 import { RouteGuard } from "./RouteGuard";
-import { LibraryPlayer } from "@/modules/library/player/LibraryPlayer";
+
+const LogSheet = lazy(() =>
+  import("@/components/log/LogSheet").then((m) => ({ default: m.LogSheet })),
+);
+const InviteHost = lazy(() =>
+  import("@/modules/invites/InviteHost").then((m) => ({ default: m.InviteHost })),
+);
+const FeedbackDialog = lazy(() =>
+  import("@/components/feedback/FeedbackDialog").then((m) => ({ default: m.FeedbackDialog })),
+);
+const LibraryPlayer = lazy(() =>
+  import("@/modules/library/player/LibraryPlayer").then((m) => ({ default: m.LibraryPlayer })),
+);
 
 const THEME_ICON: Record<ThemePreference, typeof Sun> = { light: Sun, dark: Moon, auto: Monitor };
 
@@ -94,9 +106,9 @@ const THEME_ICON: Record<ThemePreference, typeof Sun> = { light: Sun, dark: Moon
  *   bar with the one Log button at the far right (DesktopBar), then the
  *   scrolling main. Pages don't add their own Log button.
  * - <lg : a top bar (logo for Home, Chats, the Inbox, your avatar for More),
- *   main (with the section links of the category you're in) and the bottom
- *   tabs: Growth · Customers · Log FAB · Team · Events. The new apprentice
- *   keeps the short Home · Customers · + · Events · Me tabs and no top bar.
+ *   main, and the bottom tabs: Personal · Customers · Log FAB · My team · Events.
+ *   Tapping a bottom tab with multiple sub-pages opens a compact picker right
+ *   above the tab bar instead of stacking sub-nav pills at the top of the page.
  * Renders the global LogSheet and the reset-demo confirmation once, and keeps
  * the growth path's milestone history recorded (MilestoneHistoryRecorder).
  *
@@ -109,28 +121,27 @@ const THEME_ICON: Record<ThemePreference, typeof Sun> = { light: Sun, dark: Moon
 export function AppShell({ children }: { children: ReactNode }) {
   const [resetOpen, setResetOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const { starter } = useNavAccess();
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
 
   return (
     <div className="flex h-dvh flex-col bg-app lg:pl-[212px]">
       <Sidebar onReset={() => setResetOpen(true)} />
-      {!starter && <TopBar onMore={() => setMoreOpen(true)} />}
+      <TopBar onMore={() => setMoreOpen(true)} />
       <DesktopBar />
       <main
-        className={cn(
-          "relative flex min-h-0 flex-1 flex-col overflow-y-auto lg:pt-0",
-          starter && "pt-safe",
-        )}
+        className="relative flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto lg:pt-0"
         data-scroll-restoration-id="app-main"
         id="main"
       >
+        {IS_SUPABASE && <OfflineBanner />}
         <ApprenticeNotice />
-        {!starter && <SectionLinks />}
-        <RouteGuard>{children}</RouteGuard>
+        <ErrorBoundary label="this page" resetKey={pathname}>
+          <RouteGuard>{children}</RouteGuard>
+        </ErrorBoundary>
       </main>
       {/* Library player: one media element for the app, keeps playing across pages. */}
-      <LibraryPlayer />
-      <TabBar onMore={() => setMoreOpen(true)} />
+      <LazyLibraryPlayer />
+      <TabBar />
       <MoreSheet
         open={moreOpen}
         onOpenChange={setMoreOpen}
@@ -139,12 +150,87 @@ export function AppShell({ children }: { children: ReactNode }) {
           setResetOpen(true);
         }}
       />
-      <LogSheet />
-      <InviteHost />
-      <FeedbackDialog />
+      <LazyLogSheet />
+      <LazyInviteHost />
+      <LazyFeedbackDialog />
       <ResetDemoDialog open={resetOpen} onOpenChange={setResetOpen} />
       <MilestoneHistoryRecorder />
     </div>
+  );
+}
+
+const subscribeOnline = (cb: () => void) => {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener("online", cb);
+  window.addEventListener("offline", cb);
+  return () => {
+    window.removeEventListener("online", cb);
+    window.removeEventListener("offline", cb);
+  };
+};
+const getOnline = () => (typeof navigator === "undefined" ? true : navigator.onLine);
+
+function OfflineBanner() {
+  const online = useSyncExternalStore(subscribeOnline, getOnline, () => true);
+  if (online) return null;
+  return (
+    <div
+      role="status"
+      className="flex items-center justify-center gap-2 border-b border-line bg-warn-soft px-4 py-2 text-[12.5px] font-semibold text-amber-strong"
+    >
+      <WifiOff className="size-3.5 shrink-0" aria-hidden="true" />
+      <span>
+        You&rsquo;re offline — changes can&rsquo;t be saved until your connection returns.
+      </span>
+    </div>
+  );
+}
+
+function LazyLibraryPlayer() {
+  const active = usePlayerStore((s) => s.itemId !== null);
+  if (!active) return null;
+  return (
+    <ErrorBoundary label="the media player" compact>
+      <Suspense fallback={null}>
+        <LibraryPlayer />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}
+
+function LazyLogSheet() {
+  const open = useUiStore((s) => s.logSheet.open);
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <Suspense fallback={null}>
+      <LogSheet />
+    </Suspense>
+  );
+}
+
+function LazyInviteHost() {
+  const open = useInviteDialogStore((s) => s.request !== null);
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <Suspense fallback={null}>
+      <InviteHost />
+    </Suspense>
+  );
+}
+
+function LazyFeedbackDialog() {
+  const open = useFeedbackFlow().phase === "open";
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  if (!mounted) return null;
+  return (
+    <Suspense fallback={null}>
+      <FeedbackDialog />
+    </Suspense>
   );
 }
 
@@ -181,7 +267,20 @@ const BADGE_LABEL: Record<NavBadge, (n: number) => string> = {
 
 /** Where the app is, for the nav's active states (see itemActive in ./nav). */
 function useNavLocation(): NavLocation {
+  const { unlocks } = useNavAccess();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const board = useRouterState({
+    select: (s) => {
+      const b = (s.location.search as { board?: unknown }).board;
+      return typeof b === "string" ? b : undefined;
+    },
+  });
+  const cust = useRouterState({
+    select: (s) => {
+      const c = (s.location.search as { cust?: unknown }).cust;
+      return typeof c === "string" ? c : undefined;
+    },
+  });
   const tab = useRouterState({
     select: (s) => {
       const t = (s.location.search as { tab?: unknown }).tab;
@@ -189,19 +288,20 @@ function useNavLocation(): NavLocation {
     },
   });
   const me = useCurrentUser().personId;
-  return { pathname: appPath(pathname), tab, me };
+  const defaultBoard: "customer" | "recruiting" = unlocks.can.team ? "recruiting" : "customer";
+  return { pathname: appPath(pathname), board, cust, tab, defaultBoard, me };
 }
 
 /**
  * A nav item's link. The active state comes from itemActive (your profile is
- * My path, not People; the Customers items are tabs of one page), so the
- * router's own matching is narrowed to the exact page.
+ * My path, not People), so the router's own matching is narrowed to the exact page.
  */
 function NavItemLink({
   item,
   me,
   active,
   className,
+  title,
   onClick,
   children,
 }: {
@@ -209,11 +309,13 @@ function NavItemLink({
   me: string;
   active: boolean;
   className?: string;
+  title?: string;
   onClick?: () => void;
   children: ReactNode;
 }) {
   const common = {
     className,
+    title,
     onClick,
     activeOptions: { exact: true },
     "aria-current": active ? ("page" as const) : undefined,
@@ -224,9 +326,15 @@ function NavItemLink({
         {children}
       </Link>
     );
-  if (item.customersTab !== undefined)
+  if (item.pipelineBoard)
     return (
-      <Link to="/customers" search={{ tab: item.customersTab ?? undefined }} {...common}>
+      <Link to="/pipeline" search={{ board: item.pipelineBoard }} {...common}>
+        {children}
+      </Link>
+    );
+  if (item.peoplePreset === "customers")
+    return (
+      <Link to="/people" search={{ cust: "customers", sort: "monthlyAvg" }} {...common}>
         {children}
       </Link>
     );
@@ -259,11 +367,10 @@ function useRoleLine(): ReactNode {
 
 function Sidebar({ onReset }: { onReset: () => void }) {
   const counts = useBadgeCounts();
-  const { unlocks, starter } = useNavAccess();
+  const { unlocks, isCandidate } = useNavAccess();
   const loc = useNavLocation();
   const feedbackBusy = useFeedbackFlow().phase !== "idle";
-  const shown = (i: NavItem) => unlocks.can[i.area];
-  const sections: NavSection[] = starter ? [{ items: STARTER_NAV }] : NAV_SECTIONS;
+  const shown = (i: NavItem) => unlocks.can[i.area] || (!isCandidate && !!i.showWhenLocked);
   const base =
     "flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-sidebar-fg transition-colors hover:bg-sidebar-active hover:text-white focus-visible:outline-2 focus-visible:outline-ring";
   const label =
@@ -277,26 +384,38 @@ function Sidebar({ onReset }: { onReset: () => void }) {
         <Logo wordmark tagline />
       </Link>
       <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-1">
-        {sections.map((section, si) => {
+        {NAV_SECTIONS.map((section, si) => {
           const items = section.items.filter(shown);
           if (!items.length) return null;
+          const sectionLocked = items.every((i) => !unlocks.can[i.area]);
           return (
             <div key={si} className="grid gap-1" role="group" aria-label={section.label}>
-              {section.label && <span className={label}>{section.label}</span>}
+              {section.label && (
+                <span className={cn(label, sectionLocked && "opacity-50")}>{section.label}</span>
+              )}
               {items.map((item) => {
                 const n = item.badge ? counts[item.badge] : 0;
                 const active = itemActive(item, loc);
+                const locked = !unlocks.can[item.area];
                 return (
                   <NavItemLink
                     key={item.label}
                     item={item}
                     me={loc.me}
                     active={active}
-                    className={cn(base, active && "bg-sidebar-active font-semibold !text-white")}
+                    title={locked ? "Unlocks when you sponsor your first person" : undefined}
+                    className={cn(
+                      base,
+                      active && "bg-sidebar-active font-semibold !text-white",
+                      locked && "opacity-50 hover:opacity-75",
+                    )}
                   >
                     <item.icon className="size-4 shrink-0" aria-hidden="true" />
                     {item.label}
-                    {item.badge && n > 0 && (
+                    {locked && (
+                      <Lock className="ml-auto size-3.5 shrink-0 opacity-80" aria-label="Locked" />
+                    )}
+                    {!locked && item.badge && n > 0 && (
                       <span
                         className="ml-auto rounded-full bg-amber px-[7px] text-[11px] font-bold leading-[18px] text-on-amber"
                         aria-label={BADGE_LABEL[item.badge](n)}
@@ -407,8 +526,16 @@ function UserMenu({ onReset }: { onReset: () => void }) {
 // Phone tab bar + More sheet
 // ---------------------------------------------------------------------------
 
-/** Tab icon with an optional amber count bubble on its top-right corner. */
-function TabIcon({ icon: Icon, count = 0 }: { icon: LucideIcon; count?: number }) {
+/** Tab icon with an optional amber count bubble or subtle lock badge on its top-right corner. */
+function TabIcon({
+  icon: Icon,
+  count = 0,
+  locked = false,
+}: {
+  icon: LucideIcon;
+  count?: number;
+  locked?: boolean;
+}) {
   return (
     <span className="relative inline-block">
       <Icon className="size-5" aria-hidden="true" />
@@ -420,24 +547,31 @@ function TabIcon({ icon: Icon, count = 0 }: { icon: LucideIcon; count?: number }
           {badgeText(count)}
         </span>
       )}
+      {locked && count === 0 && (
+        <span
+          className="absolute -top-1 -right-[7px] grid size-3.5 place-items-center rounded-full bg-surface-2 text-muted-foreground ring-1 ring-line"
+          aria-hidden="true"
+        >
+          <Lock className="size-2.5" />
+        </span>
+      )}
     </span>
   );
 }
 
-/** Paths that light up the new apprentice's "Me" tab. */
-const ME_PATHS = ["/wallet", "/settings", "/learning", "/library", "/inbox", "/chats"];
-
 const TAB =
   "grid justify-items-center gap-[3px] whitespace-nowrap rounded-lg py-1 text-[10.5px] font-semibold text-faint focus-visible:outline-2 focus-visible:outline-ring";
-const TAB_ON = { className: "!text-primary", "aria-current": "page" as const };
 
 /** The round Log button in the middle of the tab bar. */
-function LogFab() {
+function LogFab({ onOpen }: { onOpen?: () => void }) {
   return (
     <div className="grid justify-items-center">
       <button
         type="button"
-        onClick={() => openLog()}
+        onClick={() => {
+          onOpen?.();
+          openLog();
+        }}
         aria-label="Log learning, a check-in, a contact or a sale"
         className="-mt-7 grid size-[50px] place-items-center rounded-full bg-primary text-primary-foreground shadow-[0_6px_16px_var(--shadow-tint-primary)] transition-transform active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
@@ -448,94 +582,209 @@ function LogFab() {
 }
 
 const TAB_BAR =
-  "glass glass-bar relative z-30 grid shrink-0 items-center border-t border-line bg-surface px-1.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] lg:hidden";
-
-function TabBar({ onMore }: { onMore: () => void }) {
-  const { starter } = useNavAccess();
-  return starter ? <StarterTabBar onMore={onMore} /> : <CategoryTabBar />;
-}
+  "glass glass-bar relative z-40 grid shrink-0 items-center border-t border-line bg-surface px-1.5 pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] lg:hidden";
 
 /**
  * Phone tabs: the four sides of the business with the Log button in the
- * middle. A tab opens the first page of its category you have unlocked and
- * lights up anywhere in that category. The Log button stays centered: a
- * missing tab (a candidate has no customers) leaves an empty slot.
+ * middle. Tapping a tab with multiple sub-pages opens a compact picker right
+ * above the tab bar so you can choose which sub-page to visit; single-page
+ * (or locked) tabs navigate straight through.
  */
-function CategoryTabBar() {
+function TabBar() {
   const counts = useBadgeCounts();
-  const { unlocks } = useNavAccess();
+  const { unlocks, isCandidate } = useNavAccess();
   const loc = useNavLocation();
   const current = activeCategory(loc);
-  const tabs = NAV_SECTIONS.flatMap((s) => {
-    const first = s.category ? s.items.find((i) => unlocks.can[i.area]) : undefined;
-    return s.category && first ? [{ category: s.category, first }] : [];
+  const routeKey = `${loc.pathname}|${loc.board ?? ""}|${loc.cust ?? ""}|${loc.tab ?? ""}`;
+  const [menuState, setMenuState] = useState<{ routeKey: string; category: NavCategory | null }>({
+    routeKey,
+    category: null,
   });
-  const cells: ReactNode[] = tabs.map(({ category, first }) => {
+  const openCategory = menuState.routeKey === routeKey ? menuState.category : null;
+  const setOpenCategory = (
+    next: NavCategory | null | ((prev: NavCategory | null) => NavCategory | null),
+  ) => {
+    setMenuState((s) => {
+      const prev = s.routeKey === routeKey ? s.category : null;
+      return { routeKey, category: typeof next === "function" ? next(prev) : next };
+    });
+  };
+
+  useEffect(() => {
+    if (!openCategory) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuState((s) => ({ ...s, category: null }));
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [openCategory]);
+
+  const tabs = NAV_SECTIONS.flatMap((s) => {
+    if (!s.category) return [];
+    const unlockedItems = s.items.filter((i) => unlocks.can[i.area]);
+    if (unlockedItems.length > 0) {
+      return [
+        {
+          category: s.category,
+          sectionLabel: s.label ?? CATEGORY_TAB[s.category].label,
+          items: unlockedItems,
+          locked: false,
+        },
+      ];
+    }
+    const lockedFirst = !isCandidate ? s.items.find((i) => i.showWhenLocked) : undefined;
+    return lockedFirst
+      ? [
+          {
+            category: s.category,
+            sectionLabel: s.label ?? CATEGORY_TAB[s.category].label,
+            items: [lockedFirst],
+            locked: true,
+          },
+        ]
+      : [];
+  });
+
+  const activeMenu = openCategory
+    ? (tabs.find((t) => t.category === openCategory && t.items.length > 1) ?? null)
+    : null;
+
+  type TabEntry = (typeof tabs)[number];
+  const leftTabs: (TabEntry | null)[] = tabs.slice(0, 2);
+  const rightTabs: (TabEntry | null)[] = tabs.slice(2, 4);
+  while (leftTabs.length < 2) leftTabs.unshift(null);
+  while (rightTabs.length < 2) rightTabs.push(null);
+
+  const renderTabCell = (entry: TabEntry | null, key: string) => {
+    if (!entry) return <span key={key} aria-hidden="true" />;
+    const { category, items, locked } = entry;
     const { label, icon } = CATEGORY_TAB[category];
-    const on = current === category;
+    const isMenuOpen = activeMenu?.category === category;
+    const on = current === category || isMenuOpen;
     const count = category === "events" ? counts.events : 0;
+
+    if (items.length > 1) {
+      return (
+        <button
+          key={category}
+          type="button"
+          aria-expanded={isMenuOpen}
+          aria-haspopup="menu"
+          onClick={() => setOpenCategory((prev) => (prev === category ? null : category))}
+          className={cn(TAB, on && "!text-primary")}
+        >
+          <TabIcon icon={icon} count={count} locked={locked} />
+          {label}
+          {count > 0 && <span className="sr-only">, {BADGE_LABEL.events(count)}</span>}
+        </button>
+      );
+    }
+
     return (
       <NavItemLink
         key={category}
-        item={first}
+        item={items[0]}
         me={loc.me}
         active={on}
-        className={cn(TAB, on && "!text-primary")}
+        onClick={() => setOpenCategory(null)}
+        className={cn(TAB, on && "!text-primary", locked && "opacity-50")}
+        title={locked ? "Unlocks when you sponsor your first person" : undefined}
       >
-        <TabIcon icon={icon} count={count} />
+        <TabIcon icon={icon} count={count} locked={locked} />
         {label}
+        {locked && <span className="sr-only"> (locked)</span>}
         {count > 0 && <span className="sr-only">, {BADGE_LABEL.events(count)}</span>}
       </NavItemLink>
     );
-  });
-  const left = cells.slice(0, 2);
-  const right = cells.slice(2, 4);
-  const gap = (key: string) => <span key={key} aria-hidden="true" />;
-  while (left.length < 2) left.unshift(gap(`gap-l${left.length}`));
-  while (right.length < 2) right.push(gap(`gap-r${right.length}`));
-  return (
-    <nav aria-label="Main" className={cn(TAB_BAR, "grid-cols-5")}>
-      {left}
-      <LogFab />
-      {right}
-    </nav>
-  );
-}
+  };
 
-/** The new apprentice's tabs: Home · Customers · + · Events · Me. */
-function StarterTabBar({ onMore }: { onMore: () => void }) {
-  const pathname = appPath(useRouterState({ select: (s) => s.location.pathname }));
-  const counts = useBadgeCounts();
-  const user = useCurrentUser();
-  const meActive = inAny(pathname, ME_PATHS) || underPath(pathname, `/people/${user.personId}`);
+  // Match the 5-column grid slot (0, 1, 3, 4) of the open tab so its popout
+  // centers right over the icon while staying inside screen edges on outer slots.
+  const activeSlot = activeMenu
+    ? (() => {
+        const lIdx = leftTabs.findIndex((t) => t?.category === activeMenu.category);
+        if (lIdx !== -1) return lIdx;
+        const rIdx = rightTabs.findIndex((t) => t?.category === activeMenu.category);
+        if (rIdx !== -1) return rIdx + 3;
+        return 1;
+      })()
+    : null;
+
+  const slotPlacement: Record<number, string> = {
+    0: "col-start-1 justify-self-start",
+    1: "col-start-2 justify-self-center",
+    3: "col-start-4 justify-self-center",
+    4: "col-start-5 justify-self-end",
+  };
+
   return (
-    <nav aria-label="Main" className={cn(TAB_BAR, "grid-cols-5")}>
-      <Link to="/" activeOptions={{ exact: true }} className={TAB} activeProps={TAB_ON}>
-        <TabIcon icon={House} />
-        Home
-      </Link>
-      <Link to="/customers" className={TAB} activeProps={TAB_ON}>
-        <TabIcon icon={Contact} />
-        Customers
-      </Link>
-      <LogFab />
-      <Link to="/events" className={TAB} activeProps={TAB_ON}>
-        <TabIcon icon={CalendarDays} count={counts.events} />
-        Events
-        {counts.events > 0 && (
-          <span className="sr-only">, {BADGE_LABEL.events(counts.events)}</span>
-        )}
-      </Link>
-      <button
-        type="button"
-        onClick={onMore}
-        className={cn(TAB, meActive && "text-primary")}
-        aria-haspopup="dialog"
-      >
-        <TabIcon icon={User} />
-        Me
-      </button>
-    </nav>
+    <div className="relative z-40 shrink-0 lg:hidden">
+      {activeMenu && activeSlot !== null && (
+        <>
+          <div
+            aria-hidden="true"
+            onClick={() => setOpenCategory(null)}
+            style={{
+              backdropFilter: "var(--glass-filter)",
+              WebkitBackdropFilter: "var(--glass-filter)",
+            }}
+            className="animate-in fade-in-0 fixed inset-0 z-30 bg-app/55 duration-150"
+          />
+          <div className="pointer-events-none absolute inset-x-1.5 bottom-full z-50 mb-3 grid grid-cols-5">
+            <div
+              role="menu"
+              aria-label={`${activeMenu.sectionLabel} pages`}
+              className={cn(
+                "animate-in fade-in-0 slide-in-from-bottom-2 pointer-events-auto flex w-max min-w-[108px] flex-col-reverse gap-1.5 duration-150",
+                slotPlacement[activeSlot],
+              )}
+            >
+              {activeMenu.items.map((item) => {
+                const active = itemActive(item, loc);
+                const n = item.badge ? counts[item.badge] : 0;
+                return (
+                  <NavItemLink
+                    key={item.label}
+                    item={item}
+                    me={loc.me}
+                    active={active}
+                    onClick={() => setOpenCategory(null)}
+                    className={cn(
+                      "glass glass-reading flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-[13px] font-semibold shadow-md transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      active
+                        ? "border-primary/45 bg-primary-soft text-primary-ink"
+                        : "border-line bg-surface text-foreground hover:bg-surface-2",
+                    )}
+                  >
+                    <item.icon
+                      className={cn(
+                        "size-4 shrink-0",
+                        active ? "text-primary" : "text-muted-foreground",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>{item.short ?? item.label}</span>
+                    {item.badge && n > 0 && (
+                      <span
+                        className="rounded-full bg-amber px-1.5 text-[10.5px] font-bold leading-[17px] text-on-amber"
+                        aria-label={BADGE_LABEL[item.badge](n)}
+                      >
+                        {badgeText(n)}
+                      </span>
+                    )}
+                  </NavItemLink>
+                );
+              })}
+            </div>
+          </div>
+        </>
+      )}
+      <nav aria-label="Main" className={cn(TAB_BAR, "grid-cols-5")}>
+        {leftTabs.map((t, i) => renderTabCell(t, `gap-l${i}`))}
+        <LogFab onOpen={() => setOpenCategory(null)} />
+        {rightTabs.map((t, i) => renderTabCell(t, `gap-r${i}`))}
+      </nav>
+    </div>
   );
 }
 
@@ -591,47 +840,6 @@ function TopBar({ onMore }: { onMore: () => void }) {
   );
 }
 
-/**
- * Phone links between the pages of the category you're in (Learning ·
- * Library · My path; Pipeline · Team map · People; Events · Wallet), above
- * the page. Customers has its own tabs; a category with one page shows none.
- */
-function SectionLinks() {
-  const { unlocks } = useNavAccess();
-  const loc = useNavLocation();
-  const category = activeCategory(loc);
-  const section = NAV_SECTIONS.find((s) => s.category === category);
-  if (!category || !section || !SECTION_LINKS.includes(category)) return null;
-  const items = section.items.filter((i) => unlocks.can[i.area]);
-  if (items.length < 2) return null;
-  return (
-    <nav
-      aria-label={section.label}
-      className="flex shrink-0 gap-1.5 overflow-x-auto px-4 pt-3 [scrollbar-width:none] lg:hidden [&::-webkit-scrollbar]:hidden"
-    >
-      {items.map((item) => {
-        const active = itemActive(item, loc);
-        return (
-          <NavItemLink
-            key={item.label}
-            item={item}
-            me={loc.me}
-            active={active}
-            className={cn(
-              "whitespace-nowrap rounded-full border px-3 py-1.5 text-[12.5px] font-semibold focus-visible:outline-2 focus-visible:outline-ring",
-              active
-                ? "border-primary bg-primary-soft text-primary-ink"
-                : "border-line bg-surface text-muted-foreground",
-            )}
-          >
-            {item.short ?? item.label}
-          </NavItemLink>
-        );
-      })}
-    </nav>
-  );
-}
-
 function MoreSheet({
   open,
   onOpenChange,
@@ -644,11 +852,7 @@ function MoreSheet({
   const user = useCurrentUser();
   const me = useMe();
   const roleLine = useRoleLine();
-  const { unlocks, canManageTeam, canChat, starter } = useNavAccess();
-  const counts = useBadgeCounts();
-  // Everyone else has Chats and the Inbox in the top bar, and Learning and the
-  // Library under the Growth tab; the new apprentice finds them here.
-  const inboxHere = unlocks.can.inbox && starter;
+  const { unlocks, canManageTeam } = useNavAccess();
   const feedbackBusy = useFeedbackFlow().phase !== "idle";
   const close = () => onOpenChange(false);
   const row =
@@ -671,59 +875,13 @@ function MoreSheet({
           </div>
         </SheetHeader>
         <div className="grid gap-0.5">
-          {starter && canChat && (
-            <Link to="/chats" onClick={close} className={row} activeProps={rowOn}>
-              <MessageCircle className={icon} aria-hidden="true" />
-              Chats
-              {counts.chats > 0 && (
-                <span
-                  className="ml-auto rounded-full bg-amber px-[7px] text-[11px] font-bold leading-[18px] text-on-amber"
-                  aria-label={BADGE_LABEL.chats(counts.chats)}
-                >
-                  {badgeText(counts.chats)}
-                </span>
-              )}
-            </Link>
-          )}
-          {inboxHere && (
-            <Link to="/inbox" onClick={close} className={row} activeProps={rowOn}>
-              <Bell className={icon} aria-hidden="true" />
-              Inbox
-              {counts.inbox > 0 && (
-                <span
-                  className="ml-auto rounded-full bg-amber px-[7px] text-[11px] font-bold leading-[18px] text-on-amber"
-                  aria-label={BADGE_LABEL.inbox(counts.inbox)}
-                >
-                  {badgeText(counts.inbox)}
-                </span>
-              )}
-            </Link>
-          )}
-          {starter && (
-            <Link to="/learning" onClick={close} className={row} activeProps={rowOn}>
-              <BookOpen className={icon} aria-hidden="true" />
-              Learning
-            </Link>
-          )}
-          {starter && unlocks.can.library && (
-            <Link to="/library" onClick={close} className={row} activeProps={rowOn}>
-              <Library className={icon} aria-hidden="true" />
-              Library
-            </Link>
-          )}
-          {starter && (
-            <Link to="/wallet" onClick={close} className={row} activeProps={rowOn}>
-              <Wallet className={icon} aria-hidden="true" />
-              Wallet
-            </Link>
-          )}
           {unlocks.can.reports && (
             <Link to="/reports" onClick={close} className={row} activeProps={rowOn}>
               <FileBarChart className={icon} aria-hidden="true" />
               Reports
             </Link>
           )}
-          {!starter && unlocks.can.campaigns && (
+          {unlocks.can.campaigns && (
             <Link to="/campaigns" onClick={close} className={row} activeProps={rowOn}>
               <Megaphone className={icon} aria-hidden="true" />
               Campaigns

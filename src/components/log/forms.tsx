@@ -60,7 +60,7 @@ import {
   useLearningGoal,
   useProspectPipeline,
   useStageNames,
-  useVisibleCustomers,
+  useVisibleContacts,
   useVisibleTeam,
   type LearningKind,
   type LearningUnit,
@@ -418,12 +418,12 @@ export function ContactForm({
 }) {
   const user = useCurrentUser();
   const team = useVisibleTeam();
-  const customers = useVisibleCustomers();
+  const contacts = useVisibleContacts();
   const ages = useLastContactMap();
   const options = useMemo(() => {
-    const list = kind === "team" ? team.filter((p) => p.id !== user.personId) : customers;
+    const list = kind === "team" ? team.filter((p) => p.id !== user.personId) : contacts;
     return [...list].sort(byStaleness(ages));
-  }, [kind, team, customers, user.personId, ages]);
+  }, [kind, team, contacts, user.personId, ages]);
 
   const [personId, setPersonId] = useState(
     initialPersonId && options.some((p) => p.id === initialPersonId) ? initialPersonId : "",
@@ -432,17 +432,17 @@ export function ContactForm({
   const [note, setNote] = useState("");
   const [win, setWin] = useWin(
     false,
-    kind === "team" ? "Checked in with my team" : "Checked in with a customer",
+    kind === "team" ? "Checked in with my team" : "Checked in with a contact",
   );
 
   if (options.length === 0) {
     return (
       <EmptyState
-        title={kind === "team" ? "No team members yet" : "No customers yet"}
+        title={kind === "team" ? "No team members yet" : "No contacts yet"}
         body={
           kind === "team"
             ? "Check-ins are for people in your downline."
-            : "Customers you own will show up here."
+            : "Contacts you add will show up here."
         }
       />
     );
@@ -468,12 +468,12 @@ export function ContactForm({
         save();
       }}
     >
-      <Field label={kind === "team" ? "Team member" : "Customer"}>
+      <Field label={kind === "team" ? "Team member" : "Contact"}>
         <PersonSelect
           people={options}
           value={personId}
           onChange={setPersonId}
-          placeholder={kind === "team" ? "Who did you check in with?" : "Which customer?"}
+          placeholder={kind === "team" ? "Who did you check in with?" : "Which contact?"}
           ages={ages}
         />
       </Field>
@@ -509,7 +509,7 @@ export function SaleForm({
   reorder?: boolean;
 }) {
   const user = useCurrentUser();
-  const customers = useVisibleCustomers();
+  const customers = useVisibleContacts();
   const ages = useLastContactMap();
   const candidate = user.role === "candidate";
   const [personal, setPersonal] = useState(
@@ -525,9 +525,7 @@ export function SaleForm({
   const [win, setWin] = useWin(!personal, reorder ? "Customer reordered" : "Made a sale");
 
   if (candidate) {
-    return (
-      <EmptyState title="No customers yet" body="Sales are logged against customers you own." />
-    );
+    return <EmptyState title="No contacts yet" body="Sales are logged against contacts you own." />;
   }
 
   const buyer = personal ? user.personId : customerId;
@@ -676,7 +674,11 @@ export function NewContactForm() {
     const person = addPerson({
       name: name.trim(),
       bizClass: "prospect",
+      ownerId: user.personId,
       sponsorId: user.personId,
+      addedBy: user.personId,
+      rating: rating ?? undefined,
+      howKnown: where.trim() || undefined,
       joinedDate: date,
       ...(phone.trim() ? { phone: phone.trim() } : {}),
       ...(where.trim() ? { notes: `Met ${where.trim()}` } : {}),

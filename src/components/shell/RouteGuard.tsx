@@ -7,6 +7,7 @@ import {
   routeAccess,
   useCurrentUser,
   useUnlocks,
+  useVisibleContacts,
   useVisibleCustomers,
   type LockReason,
 } from "@/data";
@@ -22,10 +23,12 @@ export function RouteGuard({ children }: { children: ReactNode }) {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const unlocks = useUnlocks();
   const me = useCurrentUser().personId;
-  const customers = useVisibleCustomers();
+  const customers = useVisibleCustomers({ includeArchived: true });
+  const contacts = useVisibleContacts({ includeArchived: true });
   const access = routeAccess(appPath(pathname), unlocks, {
     me,
     ownsCustomer: (id) => customers.some((c) => c.id === id),
+    ownsContact: (id) => contacts.some((c) => c.id === id),
   });
   if (access.ok) return <>{children}</>;
   return <LockedPanel reason={access.reason} canManageTeam={unlocks.can.teamSettings} />;
@@ -48,10 +51,10 @@ export function LockedPanel({
     icon = Network;
     title = "This unlocks when you sponsor your first person";
     body =
-      "Your team, the people on it, the recruiting pipeline and reports open up as soon as someone you sponsor registers. Until then, your customers and your list are the place to be.";
+      "Your team, the team map and reports open up as soon as someone you sponsor registers. Until then, your contacts and pipelines are ready to use.";
     primary = (
       <Button asChild>
-        <Link to="/customers">Go to your customers</Link>
+        <Link to="/people">Go to People</Link>
       </Button>
     );
   } else if (reason.kind === "feature") {
@@ -71,7 +74,7 @@ export function LockedPanel({
     icon = UserPlus;
     title = "This opens when you register";
     body =
-      "Customers, chats, the recruiting pipeline and campaigns are for registered apprentices and IBOs. Your sponsor can tell you how to get started.";
+      "Contacts, chats, pipelines and campaigns are for registered apprentices and IBOs. Your sponsor can tell you how to get started.";
   } else {
     title = "Team settings are for leaders";
     body = "Your team's leader and the deputies they name look after these settings.";

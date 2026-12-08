@@ -122,11 +122,11 @@ insert into public.members (workspace_id, person_id, user_id, role) values
   ('ctw', 'ctd', pg_temp.login(6), 'member'),
   ('ctw', 'ctc', pg_temp.login(7), 'member');
 insert into public.deputies (workspace_id, leader_id, deputy_id) values ('ctw', 'ctl', 'ctd');
-insert into public.list_entries (id, workspace_id, owner_id, name, customer_id) values
-  ('cte_a', 'ctw', 'cta', 'Entry Alpha', 'ctca'),
-  ('cte_b', 'ctw', 'ctb', 'Entry Bravo', null),
-  ('cte_n', 'ctw', 'ctn', 'Entry November', null),
-  ('cte_x', 'ctw', 'ctx', 'Entry Xray', null);
+insert into public.people (id, workspace_id, name, biz_class, owner_id, sponsor_id) values
+  ('cte_a', 'ctw', 'Entry Alpha', 'contact', 'cta', 'cta'),
+  ('cte_b', 'ctw', 'Entry Bravo', 'contact', 'ctb', 'ctb'),
+  ('cte_n', 'ctw', 'Entry November', 'contact', 'ctn', 'ctn'),
+  ('cte_x', 'ctw', 'Entry Xray', 'contact', 'ctx', 'ctx');
 -- The stored cards, each with a booked next step, a note and a column of its own: none of it may ever change here.
 insert into public.pipeline_cards (person_id, workspace_id, column_id, entered_at, next_column, next_step_date, next_step_time, note) values
   ('ctpa', 'ctw', 'first_meeting', now() - interval '10 days', 'first_plan', app_private.workspace_today('ctw') + 3, time '10:30', 'card note A'),
@@ -170,7 +170,7 @@ begin
   select string_agg(x, ',' order by x collate "C") into a from public.card_upline_ids() x;
   select string_agg(p.id, ',' order by p.id collate "C") into b from public.people p where public.is_upline_of(p.id);
   select string_agg(x, ',' order by x collate "C") into c from public.card_entry_ids() x;
-  select string_agg(e.id, ',' order by e.id collate "C") into d from public.list_entries e where public.list_entry_visible(e.id);
+  select string_agg(e.id, ',' order by e.id collate "C") into d from public.people e where e.biz_class in ('contact', 'prospect', 'customer') and public.list_entry_visible(e.id);
   return a is not distinct from b and c is not distinct from d;
 end $$;
 create function pg_temp.read_parity(p_n int) returns boolean language plpgsql as $$
@@ -208,7 +208,9 @@ select ok((select relrowsecurity from pg_class where oid = 'public.card_notes'::
 select ok(not has_table_privilege('anon', 'public.card_tasks', 'select') and not has_table_privilege('anon', 'public.card_notes', 'select'),
   'anon has no privilege on either');
 select ok(not has_table_privilege('authenticated', 'public.card_notes', 'truncate'), 'nobody truncates');
-select is((select count(*)::int from pg_trigger where tgrelid = 'public.card_tasks'::regclass and not tgisinternal), 1, 'one trigger on card_tasks (the guard)');
+select is((select array_agg(tgname::text order by tgname) from pg_trigger where tgrelid = 'public.card_tasks'::regclass and not tgisinternal),
+  array['card_tasks_guard', 'card_tasks_notify_after_delete', 'card_tasks_notify_after_write'],
+  'three triggers on card_tasks (the guard and the assignment notifications)');
 select is((select count(*)::int from pg_trigger where tgrelid in ('public.pipeline_cards'::regclass, 'public.customer_cards'::regclass) and not tgisinternal
             and tgname not in ('pipeline_cards_guard', 'customer_cards_guard', 'pipeline_cards_sync_rating')), 0, 'and none on the cards that this adds');
 
@@ -424,7 +426,7 @@ update public.card_tasks set assignee_id = 'cta' where id = 'ta1';
 
 -- Which card a task may point at -------------------------------------------------------------------------------------------
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (id, person_id, title) values ('bad-1', 'cta', 'x')$$), '23514', 'a registered person has no card on the recruiting board');
-select is(pg_temp.try_as(2, $$insert into public.card_tasks (id, person_id, title) values ('bad-2', 'ctca', 'x')$$), '23514', 'nor a customer record');
+select is(pg_temp.try_as(2, $$insert into public.card_tasks (id, person_id, title) values ('bad-2', 'ctb', 'x')$$), '23514', 'nor another registered person with no card in progress');
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (id, person_id, entry_id, title) values ('bad-3', 'ctpa', 'cte_a', 'x')$$), '23514', 'a task is on one card, not two');
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (id, title) values ('bad-4', 'x')$$), '42501', 'nor on none (there is no such card)');
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (id, person_id, title) values ('bad-5', 'ctpa2', 'x')$$), 'rows=1', 'a prospect with no stored card gets tasks (the board shows them in Contact made)');
@@ -563,7 +565,7 @@ delete from public.people where id = 'ctpb';
 select is((select count(*)::int from public.card_tasks where person_id = 'ctpb') + (select count(*)::int from public.card_notes where person_id = 'ctpb'), 0,
   'deleting the prospect deletes their tasks and notes');
 select is((select count(*)::int from public.card_tasks where entry_id = 'cte_b'), 1, 'Bea''s list name has a task');
-delete from public.list_entries where id = 'cte_b';
+delete from public.people where id = 'cte_b';
 select is((select count(*)::int from public.card_tasks where entry_id = 'cte_b') + (select count(*)::int from public.card_notes where entry_id = 'cte_b')
           + (select count(*)::int from public.customer_cards where entry_id = 'cte_b'), 0,
   'removing a name from a list deletes its tasks, notes and stored card');

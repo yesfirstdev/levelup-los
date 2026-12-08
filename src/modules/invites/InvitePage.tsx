@@ -197,13 +197,26 @@ function JoinForm({ token, preview }: { token: string; preview: InvitePreview })
       >
         {preview.for_person ? (
           <p>
-            Use the email this invite was sent to{preview.email ? ` (${preview.email})` : ""}; we'll
-            send a link that signs you in, or you can pick a password.
+            Use the email this invite was sent to
+            {preview.email ? (
+              <>
+                {" "}
+                (<Sensitive kind="email">{preview.email}</Sensitive>)
+              </>
+            ) : (
+              ""
+            )}
+            ; we'll send a link that signs you in, or you can pick a password.
           </p>
         ) : (
           <p>
-            You'll join right under {preview.sponsor_name?.split(" ")[0] ?? "your sponsor"}. Use
-            your email; we'll send a link that signs you in, or you can pick a password.
+            You'll join right under{" "}
+            {preview.sponsor_name ? (
+              <Sensitive kind="name">{preview.sponsor_name.split(" ")[0]}</Sensitive>
+            ) : (
+              "your sponsor"
+            )}
+            . Use your email; we'll send a link that signs you in, or you can pick a password.
           </p>
         )}
       </AuthHeading>

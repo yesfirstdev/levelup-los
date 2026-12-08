@@ -3,28 +3,19 @@
  *
  * A referral source is someone who isn't a fit or isn't interested but passes
  * on names of people who are (the "Referral source" column on both boards).
- * The people they pass on record who referred them:
+ * Every human is one unified `public.people` row, so referrals are a single
+ * self-referential link `CrmPerson.referredBy -> people.id`.
  *
- *  - Prospects and customers are people: `CrmPerson.referredBy` (a person) or
- *    `referredByEntry` (a name on a list).
- *  - Names on a list aren't people: `ListEntry.referredBy` /
- *    `referredByEntry`, the same two links.
- *
- * A referrer is a person or a list name because the customer board's
- * Referral source column holds list names. One contact can be several rows
- * (a name on a list that became a prospect, `prospectId`, or a customer,
- * `customerId`), so the rules work on contacts: a name and the people it
- * became are one contact. A referral on any of its rows is the contact's, and
- * a contact counts once in "Referred N people". Nothing is copied when a name
- * becomes a prospect or customer.
+ * `RefKind` keeps `"person" | "entry"` for compatibility with existing UI
+ * components; both kinds address the same unified `people.id`.
  */
 import { differenceInCalendarDays } from "date-fns";
 import { parseDate } from "@/lib/dates";
-import type { BizClass } from "@/stores/peopleStore";
+import { isContact, type BizClass } from "@/stores/peopleStore";
 import { REFERRAL_SOURCE, type BoardKind } from "../pipeline/types";
 
 export type RefKind = "person" | "entry";
-/** A person or a name on a list. */
+/** Reference to a person/contact (both kinds address the same unified `people.id`). */
 export interface Ref {
   kind: RefKind;
   id: string;
@@ -36,180 +27,105 @@ export interface RefPerson {
   name: string;
   bizClass: BizClass;
   referredBy?: string | null;
-  referredByEntry?: string | null;
 }
 
-/** What the rules need of a name on a list. */
-export interface RefEntry {
-  id: string;
-  name: string;
-  ownerId: string;
-  customerId: string | null;
-  prospectId: string | null;
-  referredBy: string | null;
-  referredByEntry: string | null;
-}
-
-/** One contact as the viewer sees it. */
+/** One person/contact as the viewer sees them. */
 export interface ReferralContact {
-  /** The row a link points at: the person when there is one, else the name. */
   ref: Ref;
   name: string;
-  /** A person the viewer can see (prospect, customer or team member). */
   personId: string | null;
   bizClass: BizClass | null;
-  /** The name on a list, when there is one the viewer can see. */
+  /** Compatibility id for contacts (`p.id` for Contacts, `null` for Team). */
   entryId: string | null;
 }
 
-/** The two link fields a referred row carries. */
+/** The link field a referred person carries. */
 export interface ReferralLinks {
   referredBy: string | null;
-  referredByEntry: string | null;
 }
 
 /** Days in Referral source with nobody referred before Home says "Ask … for names". */
 export const REFERRAL_ASK_DAYS = 7;
 
-export const NO_LINKS: ReferralLinks = { referredBy: null, referredByEntry: null };
+export const NO_LINKS: ReferralLinks = { referredBy: null };
 
-const keyOf = (r: Ref): string => `${r.kind === "person" ? "p" : "e"}:${r.id}`;
-export const sameRef = (a: Ref | null, b: Ref | null): boolean =>
-  !!a && !!b && a.kind === b.kind && a.id === b.id;
+export const sameRef = (a: Ref | null, b: Ref | null): boolean => !!a && !!b && a.id === b.id;
 
-/** The referrer a row's links name (the person link wins), or null. */
-export function referrerRef(x: {
-  referredBy?: string | null;
-  referredByEntry?: string | null;
-}): Ref | null {
-  if (x.referredBy) return { kind: "person", id: x.referredBy };
-  if (x.referredByEntry) return { kind: "entry", id: x.referredByEntry };
-  return null;
+/** The referrer a row's link names, or null. */
+export function referrerRef(x: { referredBy?: string | null }): Ref | null {
+  return x.referredBy ? { kind: "person", id: x.referredBy } : null;
 }
 
-/** The link fields that name `ref` (null: nobody). */
+/** The link field that names `ref` (null: nobody). */
 export function linksFor(ref: Ref | null): ReferralLinks {
-  if (!ref) return { ...NO_LINKS };
-  return ref.kind === "person"
-    ? { referredBy: ref.id, referredByEntry: null }
-    : { referredBy: null, referredByEntry: ref.id };
+  return ref ? { referredBy: ref.id } : { ...NO_LINKS };
 }
 
 export interface ReferralIndex {
-  /** The contact a row belongs to (null when the viewer sees none of its rows). */
+  /** The contact a ref belongs to (null when the viewer does not see them). */
   contact(ref: Ref): ReferralContact | null;
-  /** Do two rows belong to the same contact? */
+  /** Do two refs point to the same person? */
   same(a: Ref, b: Ref): boolean;
-  /** Every row of the contact the viewer sees (names first, then people). */
+  /** The single unified row ref when visible, else []. */
   rows(ref: Ref): Ref[];
-  /** Who referred this contact (null: nobody, or nobody the viewer can see). */
+  /** Who referred this person (null: nobody, or nobody the viewer can see). */
   referrerOf(ref: Ref): ReferralContact | null;
-  /** The contacts this one referred, by name. */
+  /** The people this one referred, sorted by name. */
   referralsOf(ref: Ref): ReferralContact[];
   count(ref: Ref): number;
 }
 
 /**
- * Index the people and list names the viewer sees. Links to rows outside them
- * still group (a name's prospect the viewer can't see), but a contact the
- * viewer sees none of is never shown.
+ * Index the visible people. A referrer outside the visible set is never shown.
  */
-export function referralIndex(people: RefPerson[], entries: RefEntry[]): ReferralIndex {
-  const parent = new Map<string, string>();
-  const find = (k: string): string => {
-    let r = k;
-    while (parent.has(r) && parent.get(r) !== r) r = parent.get(r)!;
-    let c = k;
-    while (c !== r) {
-      const next = parent.get(c)!;
-      parent.set(c, r);
-      c = next;
-    }
-    return r;
-  };
-  const union = (a: string, b: string) => {
-    const ra = find(a);
-    const rb = find(b);
-    if (ra !== rb) parent.set(rb, ra);
-  };
-  for (const e of entries) {
-    const k = keyOf({ kind: "entry", id: e.id });
-    if (!parent.has(k)) parent.set(k, k);
-    if (e.customerId) union(k, keyOf({ kind: "person", id: e.customerId }));
-    if (e.prospectId) union(k, keyOf({ kind: "person", id: e.prospectId }));
-  }
-
-  // Visible rows per contact: names first, then people (the link a contact
-  // shows is the first one set in this order).
-  const members = new Map<
-    string,
-    { ref: Ref; name: string; bizClass?: BizClass; links: Ref | null }[]
-  >();
-  const add = (ref: Ref, name: string, links: Ref | null, bizClass?: BizClass) => {
-    const g = find(keyOf(ref));
-    const list = members.get(g) ?? [];
-    list.push({ ref, name, bizClass, links });
-    members.set(g, list);
-  };
-  for (const e of entries) add({ kind: "entry", id: e.id }, e.name, referrerRef(e));
-  for (const p of people) add({ kind: "person", id: p.id }, p.name, referrerRef(p), p.bizClass);
-
-  const contactOf = (g: string): ReferralContact | null => {
-    const list = members.get(g);
-    if (!list?.length) return null;
-    const person = list.find((m) => m.ref.kind === "person");
-    const entry = list.find((m) => m.ref.kind === "entry");
-    const main = person ?? entry!;
-    return {
-      ref: main.ref,
-      name: main.name,
-      personId: person?.ref.id ?? null,
-      bizClass: person?.bizClass ?? null,
-      entryId: entry?.ref.id ?? null,
-    };
-  };
-
-  // Each contact's referrer contact (by group), and who each one referred.
-  const referrerGroup = new Map<string, string>();
+export function referralIndex(people: readonly RefPerson[]): ReferralIndex {
+  const byId = new Map<string, RefPerson>();
+  const contactCache = new Map<string, ReferralContact>();
+  const referrerById = new Map<string, string>();
   const referred = new Map<string, Set<string>>();
-  for (const [g, list] of members) {
-    const link = list.find((m) => m.links)?.links;
-    if (!link) continue;
-    const rg = find(keyOf(link));
-    if (rg === g) continue;
-    referrerGroup.set(g, rg);
-    const set = referred.get(rg) ?? new Set<string>();
-    set.add(g);
-    referred.set(rg, set);
+
+  for (const p of people) {
+    byId.set(p.id, p);
+    contactCache.set(p.id, {
+      ref: { kind: "person", id: p.id },
+      name: p.name,
+      personId: p.id,
+      bizClass: p.bizClass,
+      entryId: isContact(p) ? p.id : null,
+    });
+  }
+  for (const p of people) {
+    if (!p.referredBy || p.referredBy === p.id) continue;
+    referrerById.set(p.id, p.referredBy);
+    const set = referred.get(p.referredBy) ?? new Set<string>();
+    set.add(p.id);
+    referred.set(p.referredBy, set);
   }
 
-  const group = (ref: Ref) => find(keyOf(ref));
-  /** Contacts referred by a contact the viewer sees (none for one they don't). */
-  const referredBy = (ref: Ref): string[] => {
-    const g = group(ref);
-    if (!members.has(g)) return [];
-    return [...(referred.get(g) ?? [])].filter((x) => members.has(x));
+  const referredBy = (id: string): string[] => {
+    if (!byId.has(id)) return [];
+    return [...(referred.get(id) ?? [])].filter((x) => byId.has(x));
   };
+
   return {
-    contact: (ref) => contactOf(group(ref)),
-    same: (a, b) => group(a) === group(b),
-    rows: (ref) => (members.get(group(ref)) ?? []).map((m) => m.ref),
+    contact: (ref) => contactCache.get(ref.id) ?? null,
+    same: (a, b) => a.id === b.id,
+    rows: (ref) => (byId.has(ref.id) ? [{ kind: "person", id: ref.id }] : []),
     referrerOf: (ref) => {
-      const rg = referrerGroup.get(group(ref));
-      return rg ? contactOf(rg) : null;
+      const rid = referrerById.get(ref.id);
+      return rid ? (contactCache.get(rid) ?? null) : null;
     },
     referralsOf: (ref) =>
-      referredBy(ref)
-        .map((g) => contactOf(g)!)
+      referredBy(ref.id)
+        .map((id) => contactCache.get(id)!)
         .sort((a, b) => a.name.localeCompare(b.name)),
-    count: (ref) => referredBy(ref).length,
+    count: (ref) => referredBy(ref.id).length,
   };
 }
 
 /**
  * Why `referrer` can't be recorded for `target` (null: it can). Nobody refers
- * themselves (any row of the same contact) or someone who referred them, and
- * the referrer must be someone the viewer sees.
+ * themselves or someone who referred them, and the referrer must be visible.
  */
 export function referralError(index: ReferralIndex, target: Ref, referrer: Ref): string | null {
   if (!index.contact(referrer)) return "Pick someone you can see.";
@@ -221,10 +137,8 @@ export function referralError(index: ReferralIndex, target: Ref, referrer: Ref):
 }
 
 /**
- * The link changes that make `referrer` (or nobody) the contact's referrer:
- * the link goes on the contact's first row (its name on a list when there is
- * one, else the person), and the other rows' links are cleared so the contact
- * has one referrer. Rows already right are left out.
+ * The link change that makes `referrer` (or nobody) the person's referrer.
+ * Rows already right are left out.
  */
 export function referralWrites(
   rows: { ref: Ref; links: ReferralLinks }[],
@@ -233,8 +147,7 @@ export function referralWrites(
   const out: { ref: Ref; links: ReferralLinks }[] = [];
   rows.forEach((r, i) => {
     const want = i === 0 ? linksFor(referrer) : { ...NO_LINKS };
-    if (r.links.referredBy !== want.referredBy || r.links.referredByEntry !== want.referredByEntry)
-      out.push({ ref: r.ref, links: want });
+    if (r.links.referredBy !== want.referredBy) out.push({ ref: r.ref, links: want });
   });
   return out;
 }

@@ -59,9 +59,9 @@ select is(pg_temp.affected($$update public.pipeline_cards set rating = 'hot' whe
   'a crossline can''t rate Jamal''s prospect');
 
 select pg_temp.login('700');
-select is(pg_temp.affected($$update public.list_entries set rating = 'cold' where id = 'le-700-1'$$), 1,
+select is(pg_temp.affected($$update public.people set rating = 'cold' where id = 'le-700-1'$$), 1,
   'a name on a list can be cold');
-select throws_ok($$update public.list_entries set rating = 'tepid' where id = 'le-700-1'$$,
+select throws_ok($$update public.people set rating = 'tepid' where id = 'le-700-1'$$,
   '23514', null, 'list ratings are hot, warm or cold');
 
 select * from finish();

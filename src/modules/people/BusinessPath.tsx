@@ -51,7 +51,8 @@ export function BusinessPathCard({
   compact?: boolean;
 }) {
   const effective = effectiveBizClass(person);
-  const current: PipelineStage = effective === "customer" ? "prospect" : effective;
+  const current: PipelineStage =
+    effective === "customer" || effective === "contact" ? "prospect" : effective;
   const ibo = anniversary(person);
   const today = localDate();
 

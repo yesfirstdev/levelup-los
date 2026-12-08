@@ -6,8 +6,9 @@ export type Outcome = { ok: true; result: unknown } | { ok: false; status: numbe
 
 /** Messages our own SQL raises for a refused call; anything else a database says is not repeated. */
 const OWN_REFUSALS =
-  /^(agent functions can only|agent connection|this connection is read-only|Agents are not switched on|Only registered team members|This login is not attached)/;
+  /^(agent functions can only|agent connection|this connection is read-only|This connection does not have delete access|Downline write permission is not active|Agents are not switched on|Only registered team members|This login is not attached|Candidates cannot manage agent connections)/;
 const GENERIC_REFUSAL = "This request was refused.";
+const ACCESS_RANK: Record<Connection["access"], number> = { read: 1, write: 2, delete: 3 };
 
 export async function runTool(
   db: AgentDb,
@@ -41,12 +42,18 @@ export async function runTool(
     return { ok: false, status: 400, error: v.error };
   }
 
-  if (tool.write && conn.access !== "write") {
-    await audit("refused: read-only connection", v.args);
+  if (ACCESS_RANK[conn.access] < ACCESS_RANK[tool.access]) {
+    const isDelete = tool.access === "delete";
+    await audit(
+      isDelete ? "refused: delete access required" : "refused: read-only connection",
+      v.args,
+    );
     return {
       ok: false,
       status: 403,
-      error: "This connection is read-only. The person can add a new agent with write access.",
+      error: isDelete
+        ? "This connection does not have delete access. The person can change access in Settings."
+        : "This connection is read-only. The person can change access in Settings.",
     };
   }
 

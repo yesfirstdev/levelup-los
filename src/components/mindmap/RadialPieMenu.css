@@ -1,0 +1,79 @@
+@keyframes radial-pie-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.radial-pie-root {
+  animation: radial-pie-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: center center;
+}
+
+.radial-pie-backdrop {
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+  -webkit-backdrop-filter: var(--glass-filter-reading);
+  backdrop-filter: var(--glass-filter-reading);
+  box-shadow: var(--glass-shadow);
+}
+
+html[data-glass="on"] .radial-pie-backdrop {
+  background: var(--glass-tint-reading);
+  background-image: var(--glass-sheen);
+  box-shadow: var(--glass-highlight), var(--glass-shadow);
+}
+
+.radial-pie-sector {
+  fill: color-mix(in srgb, var(--surface) 92%, transparent);
+  stroke: var(--line);
+  stroke-width: 1.5;
+  transition:
+    fill 140ms ease,
+    stroke 140ms ease,
+    transform 140ms ease;
+}
+
+.radial-pie-sector[data-active="true"] {
+  fill: var(--primary-soft);
+  stroke: var(--primary-base);
+}
+
+.radial-pie-sector[data-disabled="true"] {
+  fill: var(--surface-2);
+  opacity: 0.6;
+}
+
+.radial-pie-hub {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--fg);
+  box-shadow: 0 4px 16px -4px var(--shadow-tint-strong);
+}
+
+html[data-glass="on"] .radial-pie-sector {
+  fill: color-mix(in srgb, var(--glass-tint-reading) 65%, transparent);
+  stroke: var(--glass-border);
+}
+
+html[data-glass="on"] .radial-pie-sector[data-active="true"] {
+  fill: var(--primary-soft);
+  stroke: var(--primary-base);
+}
+
+html[data-glass="on"] .radial-pie-hub {
+  background: var(--glass-tint-reading);
+  border-color: var(--glass-border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .radial-pie-root {
+    animation: none;
+  }
+  .radial-pie-sector {
+    transition: none;
+  }
+}

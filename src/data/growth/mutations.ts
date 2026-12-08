@@ -2,7 +2,7 @@ import { useCrmStore } from "@/stores/crmStore";
 import { usePeopleStore } from "@/stores/peopleStore";
 import { useSessionStore } from "@/stores/sessionStore";
 import { localDate } from "@/lib/dates";
-import { visibleIdSet } from "../access";
+import { getVisibleIdSet } from "../people";
 import { getViewer } from "../session";
 import { historyUpdates, type HistoryUpdate } from "./engine";
 import { canCoach, isUplineOf } from "./hooks";
@@ -77,7 +77,7 @@ export function recordMilestoneHistory(): HistoryUpdate[] {
   if (!viewer || viewer.role === "candidate") return [];
   const people = usePeopleStore.getState().people;
   const crm = useCrmStore.getState();
-  const visible = visibleIdSet(people, viewer);
+  const visible = getVisibleIdSet();
   const ids = people
     .filter((p) => p.id === viewer.personId || isUplineOf(people, visible, viewer, p.id))
     .map((p) => p.id);

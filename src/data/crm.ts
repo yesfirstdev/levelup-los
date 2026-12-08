@@ -15,8 +15,10 @@ import {
 import { useSessionStore } from "@/stores/sessionStore";
 import { usePeopleStore } from "@/stores/peopleStore";
 import { saleSellerId } from "./growth/engine";
-import { localDate } from "@/lib/dates";
+import { localDate, parseDate } from "@/lib/dates";
 import { useVisibleIds } from "./people";
+import { useViewer } from "./session";
+import { canViewDetailedSalesFor, useUplinePrivacyMap } from "./uplinePrivacy";
 
 // ---- Contacts (check-ins with team members and customers) ----
 
@@ -68,19 +70,103 @@ export function useContactSettings(): Settings {
  */
 export function useSales(customerId?: string): Sale[] {
   const sales = useCrmStore((s) => s.sales);
+  const people = usePeopleStore((s) => s.people);
   const ids = useVisibleIds();
+  const viewer = useViewer();
+  const privacy = useUplinePrivacyMap();
+  return useMemo(() => {
+    const byId = new Map(people.map((p) => [p.id, p]));
+    return sales
+      .filter((s) => {
+        if (!ids.has(s.customerId)) return false;
+        if (s.personId === s.customerId) return false;
+        if (customerId && s.customerId !== customerId) return false;
+        const seller = saleSellerId(s, byId);
+        if (seller && !canViewDetailedSalesFor(viewer, seller, privacy, true)) return false;
+        return true;
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }, [sales, people, ids, viewer, privacy, customerId]);
+}
+
+export interface ContactSpendMetrics {
+  /** Total dollar revenue / spend across all logged purchases for this contact. */
+  ltv: number;
+  /** Average monthly spend across inclusive calendar months from first purchase to today. */
+  monthlyAvgSpend: number;
+  /** Number of logged purchases. */
+  saleCount: number;
+  /** True when at least one purchase is on record. */
+  hasSales: boolean;
+}
+
+export const EMPTY_CONTACT_SPEND: ContactSpendMetrics = {
+  ltv: 0,
+  monthlyAvgSpend: 0,
+  saleCount: 0,
+  hasSales: false,
+};
+
+/**
+ * Pure contact spend calculator (LTV & monthly average spend from `sale.amount`).
+ * Uses inclusive calendar months from earliest purchase date to `now` (minimum 1).
+ */
+export function computeContactSpend(
+  sales: readonly Pick<Sale, "amount" | "date">[],
+  now: Date | string = localDate(),
+): ContactSpendMetrics {
+  if (!sales.length) return { ...EMPTY_CONTACT_SPEND };
+  let total = 0;
+  let firstDate: string | null = null;
+  for (const s of sales) {
+    const amt = Number(s.amount ?? 0);
+    if (Number.isFinite(amt) && amt > 0) total += amt;
+    if (s.date && /^\d{4}-\d{2}-\d{2}/.test(s.date)) {
+      const d = s.date.slice(0, 10);
+      if (!firstDate || d < firstDate) firstDate = d;
+    }
+  }
+  const today =
+    typeof now === "string"
+      ? parseDate(now.slice(0, 10))
+      : new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  let months = 1;
+  if (firstDate) {
+    const first = parseDate(firstDate);
+    months = Math.max(
+      1,
+      (today.getFullYear() - first.getFullYear()) * 12 + (today.getMonth() - first.getMonth()) + 1,
+    );
+  }
+  const ltv = Math.round(total * 100) / 100;
+  const monthlyAvgSpend = Math.round((ltv / months) * 100) / 100;
+  return { ltv, monthlyAvgSpend, saleCount: sales.length, hasSales: true };
+}
+
+/** LTV and monthly average spend for a single contact (honors sales privacy & archived history). */
+export function useContactMetrics(personId: string | undefined): ContactSpendMetrics {
+  const sales = useSales(personId);
   return useMemo(
-    () =>
-      sales
-        .filter(
-          (s) =>
-            ids.has(s.customerId) &&
-            s.personId !== s.customerId &&
-            (!customerId || s.customerId === customerId),
-        )
-        .sort((a, b) => b.date.localeCompare(a.date)),
-    [sales, ids, customerId],
+    () => (personId ? computeContactSpend(sales) : EMPTY_CONTACT_SPEND),
+    [personId, sales],
   );
+}
+
+/** Map of `contactId -> ContactSpendMetrics` for all visible contacts with purchases. */
+export function useContactMetricsMap(): Map<string, ContactSpendMetrics> {
+  const sales = useSales();
+  return useMemo(() => {
+    const byPerson = new Map<string, Sale[]>();
+    for (const s of sales) {
+      const arr = byPerson.get(s.customerId);
+      if (arr) arr.push(s);
+      else byPerson.set(s.customerId, [s]);
+    }
+    const out = new Map<string, ContactSpendMetrics>();
+    const today = localDate();
+    for (const [id, list] of byPerson) out.set(id, computeContactSpend(list, today));
+    return out;
+  }, [sales]);
 }
 
 // ---- Learning ----

@@ -100,9 +100,16 @@ export async function uploadPendingAttachment(
   return path;
 }
 
+function forgetUrl(path: string): void {
+  const hit = urlCache.get(path);
+  if (hit?.url?.startsWith("blob:")) URL.revokeObjectURL(hit.url);
+  urlCache.delete(path);
+}
+
 /** Forget a pending file that will never be sent. */
 export function discardPendingAttachment(path: string): void {
   localBlobs.delete(path);
+  forgetUrl(path);
 }
 
 /** Store a blob and return the path to put in `Attachment.storagePath`. */
@@ -131,7 +138,7 @@ export async function loadAttachment(path: string): Promise<Blob | null> {
 
 /** Remove a stored blob (no-op for seed paths). */
 export async function deleteAttachment(path: string): Promise<void> {
-  urlCache.delete(path);
+  forgetUrl(path);
   localBlobs.delete(path);
   if (isStoragePath(path)) {
     if (supabase) await removeMedia(supabase, path);
@@ -141,9 +148,16 @@ export async function deleteAttachment(path: string): Promise<void> {
   await tx("readwrite", (s) => s.delete(path.slice(4))).catch(() => undefined);
 }
 
+/** Drop in-memory signed URLs and pending blobs (called on sign-out / account switch). */
+export function clearAttachmentCache(): void {
+  for (const p of [...urlCache.keys()]) forgetUrl(p);
+  localBlobs.clear();
+  emit();
+}
+
 /** Wipe every stored blob (called when the chat demo data is re-seeded). */
 export async function clearAttachments(): Promise<void> {
-  urlCache.clear();
+  clearAttachmentCache();
   await tx("readwrite", (s) => s.clear()).catch(() => undefined);
 }
 

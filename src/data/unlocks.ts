@@ -28,6 +28,7 @@ export type UnlockArea =
   | "home"
   | "learning"
   | "profile"
+  | "contacts"
   | "customers"
   | "events"
   | "wallet"
@@ -77,8 +78,7 @@ export interface Unlocks {
 }
 
 export const NEXT_UNLOCK_TEXT: Record<NextUnlock["milestone"], string> = {
-  first_sponsor:
-    "Sponsor your first person to unlock your team, the recruiting pipeline and reports.",
+  first_sponsor: "Sponsor your first person to unlock your team map and reports.",
   "3_10":
     "Reach 3/10 to unlock event planning: create events and track tickets, travel and shared costs.",
 };
@@ -107,9 +107,11 @@ export function computeUnlocks(i: UnlockInput): Unlocks {
     campaigns: on("campaigns"),
     agents: on("agents"),
   };
-  // Candidates keep their existing view: themselves on the team pages.
+  // Team map & reports unlock at first sponsor (candidates keep their self-only view).
+  // Contacts, People, and both Pipelines are open day 1 for every apprentice and above.
   const team = candidate || sponsor;
-  const pipeline = !candidate && sponsor;
+  const contacts = !candidate;
+  const pipeline = !candidate;
   const chats = feature.chats && i.canChat;
   const can: Record<UnlockArea, boolean> = {
     home: true,
@@ -119,15 +121,16 @@ export function computeUnlocks(i: UnlockInput): Unlocks {
     wallet: true,
     business: true,
     settings: true,
-    customers: !candidate,
+    contacts,
+    customers: contacts,
     team,
-    people: team,
+    people: candidate || contacts,
     reports: team,
     pipeline,
     eventPlanning: !candidate && (all || stage === "builder"),
     teamSettings: admin || i.role === "leader" || deputy,
     chats,
-    // Without chats the inbox only carries pipeline notifications (stat requests).
+    // Without chats the inbox carries pipeline notifications (stat requests & assigned tasks).
     inbox: feature.chats || pipeline,
     library: feature.library,
     campaigns: !candidate && feature.campaigns,
@@ -166,7 +169,7 @@ function under(pathname: string, base: string): boolean {
 export function routeAccess(
   pathname: string,
   u: Unlocks,
-  ctx: { me: string; ownsCustomer: (id: string) => boolean },
+  ctx: { me: string; ownsCustomer: (id: string) => boolean; ownsContact?: (id: string) => boolean },
 ): RouteAccess {
   const milestone: RouteAccess = {
     ok: false,
@@ -199,6 +202,8 @@ export function routeAccess(
   // can still manage the people they blocked there.
   if (under(pathname, "/settings/team"))
     return u.can.teamSettings || u.can.chats ? OK : { ok: false, reason: { kind: "leaders" } };
+  if (under(pathname, "/contacts"))
+    return u.can.contacts ? OK : { ok: false, reason: { kind: "candidate" } };
   if (under(pathname, "/customers"))
     return u.can.customers ? OK : { ok: false, reason: { kind: "candidate" } };
   if (under(pathname, "/pipeline")) {
@@ -207,8 +212,15 @@ export function routeAccess(
   }
   if (under(pathname, "/mindmap") || under(pathname, "/reports")) return needTeam();
   if (under(pathname, "/people")) {
+    if (u.can.people) return OK;
     const id = pathname.replace(/\/+$/, "").split("/")[2];
-    if (id && (id === ctx.me || ctx.ownsCustomer(decodeURIComponent(id)))) return OK;
+    const decoded = id ? decodeURIComponent(id) : "";
+    if (
+      decoded &&
+      (decoded === ctx.me || ctx.ownsCustomer(decoded) || ctx.ownsContact?.(decoded))
+    ) {
+      return OK;
+    }
     return needTeam();
   }
   return OK;

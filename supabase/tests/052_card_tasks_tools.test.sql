@@ -12,8 +12,8 @@ select plan(258);
 -- Alex (cta) and Ann (ctn), Dee (ctd, Lena's deputy) and Cal (ctc, a prospect with a login: a candidate). Under Alex: IBO
 -- Bea (ctb). Xavier (ctx) leads a second line outside everyone's downline. Prospects: Lena's ctpl, Alex's ctpa and
 -- ctpa2, Ann's ctpn, Bea's ctpb, Xavier's ctpx, and ctpo whose sponsor is Cal (not a registered person). Customer
--- people: ctca (Alex's). Names on lists (customer board): cte_a (Alex's, linked to ctca), cte_b (Bea's), cte_n (Ann's),
--- cte_x (Xavier's). Stored cards: recruiting ctpa, ctpb, ctpx; customer cte_a, cte_b (with a booked next step each).
+-- board contacts: cte_a (Alex's customer), cte_b (Bea's), cte_n (Ann's), cte_x (Xavier's). Stored cards: recruiting
+-- ctpa, ctpb, ctpx; customer cte_a, cte_b (with a booked next step each).
 -- ctpl, ctpn, ctpa2, cte_n and cte_x have no stored card: the board shows them all the same.
 -- Logins: 1 Lena, 2 Alex, 3 Ann, 4 Bea, 5 Xavier, 6 Dee, 7 Cal, 8 a login with no person.
 
@@ -122,11 +122,11 @@ insert into public.members (workspace_id, person_id, user_id, role) values
   ('ctw', 'ctd', pg_temp.login(6), 'member'),
   ('ctw', 'ctc', pg_temp.login(7), 'member');
 insert into public.deputies (workspace_id, leader_id, deputy_id) values ('ctw', 'ctl', 'ctd');
-insert into public.list_entries (id, workspace_id, owner_id, name, customer_id) values
-  ('cte_a', 'ctw', 'cta', 'Entry Alpha', 'ctca'),
-  ('cte_b', 'ctw', 'ctb', 'Entry Bravo', null),
-  ('cte_n', 'ctw', 'ctn', 'Entry November', null),
-  ('cte_x', 'ctw', 'ctx', 'Entry Xray', null);
+insert into public.people (id, workspace_id, name, biz_class, owner_id, sponsor_id) values
+  ('cte_a', 'ctw', 'Entry Alpha', 'customer', 'cta', 'cta'),
+  ('cte_b', 'ctw', 'Entry Bravo', 'contact', 'ctb', 'ctb'),
+  ('cte_n', 'ctw', 'Entry November', 'contact', 'ctn', 'ctn'),
+  ('cte_x', 'ctw', 'Entry Xray', 'contact', 'ctx', 'ctx');
 -- The stored cards, each with a booked next step, a note and a column of its own: none of it may ever change here.
 insert into public.pipeline_cards (person_id, workspace_id, column_id, entered_at, next_column, next_step_date, next_step_time, note) values
   ('ctpa', 'ctw', 'first_meeting', now() - interval '10 days', 'first_plan', app_private.workspace_today('ctw') + 3, time '10:30', 'card note A'),
@@ -208,17 +208,17 @@ insert into public.card_notes (id, workspace_id, person_id, entry_id, author_id,
   ('nt-ea', 'ctw', null, 'cte_a', 'cta', 'Likes samples', now() - interval '1 day'),
   ('nt-px', 'ctw', 'ctpx', null, 'ctx', 'Other line', now() - interval '1 day');
 insert into public.feature_switches (workspace_id, feature, enabled) values ('ctw', 'agents', true);
-insert into public.agent_connections (id, user_id, person_id, workspace_id, label, key_hash, access, revoked_at) values
-  (pg_temp.conn(1),  pg_temp.login(1), 'ctl', 'ctw', 'Lena write',  pg_temp.hash('k1'),  'write', null),
-  (pg_temp.conn(2),  pg_temp.login(2), 'cta', 'ctw', 'Alex write',  pg_temp.hash('k2'),  'write', null),
-  (pg_temp.conn(3),  pg_temp.login(2), 'cta', 'ctw', 'Alex read',   pg_temp.hash('k3'),  'read', null),
-  (pg_temp.conn(4),  pg_temp.login(4), 'ctb', 'ctw', 'Bea write',   pg_temp.hash('k4'),  'write', null),
-  (pg_temp.conn(5),  pg_temp.login(5), 'ctx', 'ctw', 'Xavier write', pg_temp.hash('k5'), 'write', null),
-  (pg_temp.conn(6),  pg_temp.login(3), 'ctn', 'ctw', 'Ann write',   pg_temp.hash('k6'),  'write', null),
-  (pg_temp.conn(7),  pg_temp.login(2), 'cta', 'ctw', 'Alex old',    pg_temp.hash('k7'),  'write', now() - interval '1 day'),
-  (pg_temp.conn(8),  pg_temp.login(1), 'ctl', 'ctw', 'Lena read',   pg_temp.hash('k8'),  'read', null),
-  (pg_temp.conn(9),  pg_temp.login(6), 'ctd', 'ctw', 'Dee write',   pg_temp.hash('k9'),  'write', null),
-  (pg_temp.conn(10), pg_temp.login(7), 'ctc', 'ctw', 'Cal write',   pg_temp.hash('k10'), 'write', null);
+insert into public.agent_connections (id, user_id, person_id, workspace_id, label, key_hash, access, revoked_at, downline_write_until) values
+  (pg_temp.conn(1),  pg_temp.login(1), 'ctl', 'ctw', 'Lena write',  pg_temp.hash('k1'),  'write', null, now() + interval '4 hours'),
+  (pg_temp.conn(2),  pg_temp.login(2), 'cta', 'ctw', 'Alex write',  pg_temp.hash('k2'),  'write', null, null),
+  (pg_temp.conn(3),  pg_temp.login(2), 'cta', 'ctw', 'Alex read',   pg_temp.hash('k3'),  'read',  null, null),
+  (pg_temp.conn(4),  pg_temp.login(4), 'ctb', 'ctw', 'Bea write',   pg_temp.hash('k4'),  'write', null, null),
+  (pg_temp.conn(5),  pg_temp.login(5), 'ctx', 'ctw', 'Xavier write', pg_temp.hash('k5'), 'write', null, null),
+  (pg_temp.conn(6),  pg_temp.login(3), 'ctn', 'ctw', 'Ann write',   pg_temp.hash('k6'),  'write', null, null),
+  (pg_temp.conn(7),  pg_temp.login(2), 'cta', 'ctw', 'Alex old',    pg_temp.hash('k7'),  'write', now() - interval '1 day', null),
+  (pg_temp.conn(8),  pg_temp.login(1), 'ctl', 'ctw', 'Lena read',   pg_temp.hash('k8'),  'read',  null, null),
+  (pg_temp.conn(9),  pg_temp.login(6), 'ctd', 'ctw', 'Dee write',   pg_temp.hash('k9'),  'write', null, now() + interval '4 hours'),
+  (pg_temp.conn(10), pg_temp.login(7), 'ctc', 'ctw', 'Cal write',   pg_temp.hash('k10'), 'write', null, null);
 select pg_temp.pretend_connector_session();
 create temp table board_before as select pg_temp.board_state() as v;
 grant select on board_before to public;
@@ -235,14 +235,15 @@ select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.
   'no card function or tool mentions the booked next step columns or writes a card');
 select is((select array_agg(p.proname::text order by p.proname::text collate "C") from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname like 'agent\_%card%'),
-  array['agent_add_card_note', 'agent_add_card_task', 'agent_complete_card_task', 'agent_get_card', 'agent_list_card_tasks',
-        'agent_list_cards', 'agent_update_card_task'], 'seven card tools');
+  array['agent_add_card_note', 'agent_add_card_task', 'agent_complete_card_task', 'agent_delete_card_note',
+        'agent_delete_card_task', 'agent_get_card', 'agent_list_card_tasks', 'agent_list_cards',
+        'agent_move_customer_card', 'agent_move_pipeline_card', 'agent_update_card_task'], 'eleven card tools');
 
 -- whoami: the tools, and open_tasks -----------------------------------------------------------------------------------------------------
 select pg_temp.as_connector(2, 2);
 select is((select array_agg(x order by x collate "C") from jsonb_array_elements_text(public.agent_whoami() -> 'can') x),
   (select array_agg(substr(p.proname::text, 7) order by p.proname::text collate "C") from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-    where n.nspname = 'public' and p.proname like 'agent\_%'), 'a write connection can call every agent_ tool, the card tools included');
+    where n.nspname = 'public' and p.proname like 'agent\_%' and p.prosrc not like '%agent_private.ctx(''delete'')%'), 'a write connection can call all read and write agent_ tools, the non-delete card tools included');
 select is((public.agent_whoami() ->> 'open_tasks')::int, 6, 'Alex: 5 assigned to him and 1 unassigned on his own cards (the done one is not counted)');
 select pg_temp.as_connector(1, 1);
 select is((public.agent_whoami() ->> 'open_tasks')::int, 1, 'Lena: the unassigned task on her own prospect');
@@ -291,7 +292,7 @@ select is(pg_temp.col(public.agent_list_cards(p_mine_only => false), 'cards', 'p
   'mine_only false adds his team''s (Bea''s prospect and list name), nothing from other lines');
 select is(pg_temp.col(public.agent_list_cards(p_person_id => 'ctpa2'), 'cards', 'person.id'), 'ctpa2', 'person_id: one prospect');
 select is(pg_temp.col(public.agent_list_cards(p_person_id => 'cte_a'), 'cards', 'person.id'), 'cte_a', 'one name on a list');
-select is(pg_temp.col(public.agent_list_cards(p_person_id => 'ctca'), 'cards', 'person.id'), 'cte_a', 'or the customer linked to it');
+select is(pg_temp.col(public.agent_list_cards(p_board => 'customer', p_person_id => 'cte_a'), 'cards', 'person.id'), 'cte_a', 'or by customer board and id');
 select is(pg_temp.col(public.agent_list_cards(p_has_open_tasks => true), 'cards', 'person.id'), 'ctpa,ctpa2,cte_a', 'has_open_tasks true');
 select is(pg_temp.col(public.agent_list_cards(p_has_open_tasks => false), 'cards', 'person.id'), 'ctpa3', 'has_open_tasks false');
 select is(pg_temp.col(public.agent_list_cards(p_due_from => (select today from tnow), p_due_until => (select today + 1 from tnow)), 'cards', 'person.id'), 'ctpa2',
@@ -325,7 +326,7 @@ select pg_temp.as_connector(3, 6);
 select is(pg_temp.colset(public.agent_list_cards(p_mine_only => false), 'cards', 'person.id'), 'cte_n,ctpn', 'Ann sees only hers');
 select pg_temp.as_connector(6, 9);
 select is(pg_temp.col(public.agent_list_cards(), 'cards', 'person.id'), '', 'the deputy owns no card');
-select is(public.agent_list_cards() ->> 'note', 'You own no cards yet: a card is a prospect on the recruiting board or a name on the customer board, and a prospect has one as soon as add_prospect adds them. Use mine_only false to see your team''s cards.', 'and is told why and what to use');
+select is(public.agent_list_cards() ->> 'note', 'You own no cards yet. Use mine_only false to see your team''s cards.', 'and is told why and what to use');
 select is(pg_temp.colset(public.agent_list_cards(p_mine_only => false), 'cards', 'person.id'), 'ctc,cte_a,cte_b,cte_n,ctpa,ctpa2,ctpa3,ctpb,ctpl,ctpn,ctpo', 'with mine_only false he sees what the leader''s line shows');
 
 -- column names: the caller's own stage names, as the app resolves them ---------------------------------------------------------------------
@@ -365,10 +366,10 @@ select is(public.agent_get_card('ctpa') -> 'tasks' -> 1 #>> '{completed_by,full_
 select is(public.agent_get_card('ctpa') -> 'tasks' -> 0 ->> 'created', agent_private.fmt_utc(now() - interval '2 days'), 'created is a UTC time');
 select is(public.agent_get_card('cte_a', 'customer') ->> 'board', 'customer', 'the customer board''s card, by the name''s id');
 select is(public.agent_get_card('cte_a', 'customer') #>> '{person,full_name}', 'Entry Alpha', 'with the name on the list as its person');
-select is(public.agent_get_card('cte_a', 'customer') ->> 'customer_id', 'ctca', 'and the customer it became');
+select is(public.agent_get_card('cte_a', 'customer') ->> 'customer_id', 'cte_a', 'and the customer it became');
 select is(public.agent_get_card('ctpa', 'customer') ->> 'error', 'No such card among the cards you can see on the customer board.', 'a prospect''s id on the customer board is no card');
 select is(public.agent_get_card('cte_a') ->> 'error', 'No such card among the cards you can see on the recruiting board.', 'and a name''s id on the recruiting board');
-select is(public.agent_get_card('ctca', 'customer') ->> 'error', 'No such card among the cards you can see on the customer board.', 'a customer''s own id is not how a customer card is addressed');
+select is(public.agent_get_card('cta', 'customer') ->> 'error', 'No such card among the cards you can see on the customer board.', 'a registered person has no card on the customer board');
 select is(public.agent_get_card('cta') ->> 'error', 'No such card among the cards you can see on the recruiting board.', 'a registered person has no card');
 select is(public.agent_get_card('ctpa', 'both') ->> 'error', 'board must be recruiting or customer.', 'a bad board');
 select pg_temp.as_connector(4, 4);
@@ -396,7 +397,7 @@ select is(pg_temp.col(public.agent_list_card_tasks(p_due_from => (select today +
 select is(pg_temp.col(public.agent_list_card_tasks(p_due_until => (select today - 3 from tnow)), 'tasks', 'id'), 'ta3', 'due_until, inclusive');
 select is(pg_temp.col(public.agent_list_card_tasks(p_due_from => (select today + 1 from tnow), p_due_until => (select today + 2 from tnow)), 'tasks', 'id'), 'ta6,ta1', 'a window');
 select is(pg_temp.col(public.agent_list_card_tasks(p_person_id => 'ctpa2'), 'tasks', 'id'), 'ta5,ta6', 'person_id: one card');
-select is(pg_temp.col(public.agent_list_card_tasks(p_person_id => 'ctca'), 'tasks', 'id'), 'tea1', 'or the customer linked to a name');
+select is(pg_temp.col(public.agent_list_card_tasks(p_person_id => 'cte_a'), 'tasks', 'id'), 'tea1', 'or a customer board card');
 select is(pg_temp.col(public.agent_list_card_tasks(p_assigned => 'all'), 'tasks', 'id'), 'ta3,ta4,ta5,ta6,ta1,tb1,tea1,teb1', 'assigned all: every open task he can see');
 select is(pg_temp.col(public.agent_list_card_tasks(p_assigned => 'team'), 'tasks', 'id'), 'tb1,teb1', 'assigned team: Bea''s (he is her upline)');
 select is(pg_temp.col(public.agent_list_card_tasks(p_changed_since => now() - interval '1 hour'), 'tasks', 'id'), '', 'changed_since: nothing changed in the last hour yet');

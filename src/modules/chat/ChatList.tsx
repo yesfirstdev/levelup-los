@@ -156,7 +156,7 @@ export function ChatList({
               onClick={() => pickTab(t)}
               className={cn(
                 "inline-flex min-w-0 flex-auto items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 text-[12.5px] font-semibold text-muted-foreground transition-colors hover:text-foreground",
-                on && "bg-surface text-foreground shadow-[0_1px_2px_rgba(0,0,0,.08)]",
+                on && "bg-surface text-foreground shadow-xs",
                 "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               )}
             >

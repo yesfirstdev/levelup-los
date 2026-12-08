@@ -67,8 +67,8 @@ select is((select count(*)::int from public.pipeline_steps), 10,
   'Jamal reads the steps of his whole sponsor line (Maria''s nine and Anita''s)');
 select is((select count(*)::int from public.pipeline_step_hides), 0,
   'a crossline''s hides stay with their team');
-select is((select count(*)::int from public.pipeline_team_settings), 3,
-  'goals of his line: Maria, Anita and his own');
+select is((select count(*)::int from public.pipeline_team_settings), 4,
+  'goals of his line: Maria, Anita, Tasha and his own');
 select is(pg_temp.card_column('9'), 'first_plan', 'Jamal sees his prospect''s card');
 select is(pg_temp.card_column('5'), null, 'not his upline''s prospects');
 select is(pg_temp.card_column('103'), null, 'not a crossline''s prospects');

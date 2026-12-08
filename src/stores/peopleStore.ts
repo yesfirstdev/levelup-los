@@ -7,67 +7,41 @@ import { parseDate } from "@/lib/dates";
 import { seedPeople, SEED_VERSION } from "@/data/seed";
 import { rosterWithout } from "@/data/cascade";
 import { syncLosEntries, type LosSyncEntry } from "@/data/losSync";
+import {
+  isArchived,
+  isContact,
+  isCustomer,
+  isTeamMember,
+  personPath,
+  type BizClass,
+  type CrmPerson,
+  type ListTier,
+  type PersonPath,
+  type PipelineStage,
+  type StageChange,
+} from "./personClass";
 
 export type { LosSyncEntry };
-
-/**
- * Two relationship paths:
- *  - Business path: prospect -> apprentice -> ibo
- *      An apprentice is a prospect who qualified and became an IBO. During
- *      their first contract year they are an "apprentice"; one year after
- *      their business start date they are automatically an IBO.
- *  - Customer path: a customer always belongs to one apprentice or IBO
- *      (their owner) and never has a downline.
- */
-export type BizClass = "prospect" | "apprentice" | "ibo" | "customer";
-
-export type PipelineStage = "prospect" | "apprentice" | "ibo";
-
-export type PersonPath = "business" | "customer";
-
-export interface StageChange {
-  stage: PipelineStage;
-  at: string; // ISO timestamp
-}
-
-export interface CrmPerson {
-  id: string;
-  name: string;
-  email?: string;
-  phone?: string;
-  bizClass: BizClass;
-  iboNumber?: string;
-  ltdNumber?: string;
-  location?: string;
-  sponsorId?: string | null;
-  /** Date the business was started — drives the apprentice -> IBO promotion. */
-  businessStartDate?: string; // ISO date
-  joinedDate?: string; // ISO date
-  /** Customers only: the apprentice/IBO who owns this customer. */
-  ownerId?: string | null;
-  /** Customers only: monthly volume, used to rank top-producing customers. */
-  monthlyVolume?: number;
-  /** Customers only: on Ditto (the monthly product subscription) since this day ("YYYY-MM-DD"). */
-  dittoSince?: string;
-  notes?: string;
-  pipelineStage?: PipelineStage;
-  stageHistory?: StageChange[];
-  tags?: string[];
-  lastUpdatedAt?: string; // ISO
-  /** Stable link to a mind-map node (shared roster). */
-  losUid?: string;
-  /** Prospects and customers: who referred them, a person (src/data/referrals; at most one of the two). */
-  referredBy?: string | null;
-  /** …or a name on a list (a referral source on the customer board). */
-  referredByEntry?: string | null;
-}
+export {
+  isArchived,
+  isContact,
+  isCustomer,
+  isTeamMember,
+  personPath,
+  type BizClass,
+  type CrmPerson,
+  type ListTier,
+  type PersonPath,
+  type PipelineStage,
+  type StageChange,
+};
 
 interface PeopleState {
   people: CrmPerson[];
   add: (p: Omit<CrmPerson, "id"> & { id?: string }) => CrmPerson;
   update: (id: string, patch: Partial<CrmPerson>) => void;
   /**
-   * Remove a person; their direct downline and customers move to the removed
+   * Remove a person; their direct downline and contacts move to the removed
    * person's sponsor. Returns that sponsor's id (the "heir"), or null.
    */
   remove: (id: string) => string | null;
@@ -79,14 +53,6 @@ interface PeopleState {
 }
 
 export const DAY = 24 * 60 * 60 * 1000;
-
-export function isCustomer(p: CrmPerson): boolean {
-  return p.bizClass === "customer";
-}
-
-export function personPath(p: CrmPerson): PersonPath {
-  return isCustomer(p) ? "customer" : "business";
-}
 
 function addOneYear(iso: string): Date {
   const d = parseDate(iso);
@@ -129,7 +95,9 @@ export function apprenticeAlertLabel(level: ApprenticeAlert): string {
 
 export function customersOf(people: CrmPerson[], ownerId: string): CrmPerson[] {
   return people
-    .filter((p) => p.bizClass === "customer" && p.ownerId === ownerId)
+    .filter(
+      (p) => p.bizClass === "customer" && !isArchived(p) && (p.ownerId ?? p.sponsorId) === ownerId,
+    )
     .sort((a, b) => (b.monthlyVolume ?? 0) - (a.monthlyVolume ?? 0));
 }
 
@@ -138,6 +106,7 @@ export function topCustomers(people: CrmPerson[], ownerId: string, n = 3): CrmPe
 }
 
 export const bizClassLabel: Record<BizClass, string> = {
+  contact: "Contact",
   prospect: "Prospect",
   apprentice: "Apprentice",
   ibo: "IBO",
@@ -145,6 +114,7 @@ export const bizClassLabel: Record<BizClass, string> = {
 };
 
 export const bizClassShort: Record<BizClass, string> = {
+  contact: "C",
   prospect: "P",
   apprentice: "A",
   ibo: "IBO",
@@ -152,7 +122,7 @@ export const bizClassShort: Record<BizClass, string> = {
 };
 
 function defaultStage(bc: BizClass): PipelineStage | undefined {
-  if (bc === "customer") return undefined;
+  if (bc === "customer" || bc === "contact") return undefined;
   return bc === "ibo" ? "ibo" : bc === "apprentice" ? "apprentice" : "prospect";
 }
 
@@ -162,11 +132,20 @@ export const usePeopleStore = create<PeopleState>()(
       people: seedOr(seedPeople, []),
       add: (p) => {
         const stage =
-          p.bizClass === "customer" ? undefined : (p.pipelineStage ?? defaultStage(p.bizClass));
+          p.bizClass === "customer" || p.bizClass === "contact"
+            ? undefined
+            : (p.pipelineStage ?? defaultStage(p.bizClass));
         const now = new Date().toISOString();
+        const contact = isContact(p);
+        const owner = contact ? (p.ownerId ?? p.sponsorId ?? null) : null;
+        const archivedAt = contact ? (p.archivedAt ?? null) : null;
+        const archivedBy = archivedAt ? (p.archivedBy ?? null) : null;
         const person: CrmPerson = {
           ...p,
           id: p.id ?? crypto.randomUUID(),
+          ...(contact
+            ? { ownerId: owner, sponsorId: owner, archivedAt, archivedBy }
+            : { ownerId: null, archivedAt: null, archivedBy: null }),
           pipelineStage: stage,
           stageHistory: stage ? [{ stage, at: now }] : undefined,
           lastUpdatedAt: now,
@@ -180,6 +159,38 @@ export const usePeopleStore = create<PeopleState>()(
         if (!prev) return;
         const now = new Date().toISOString();
         let stageHistory = prev.stageHistory ?? [];
+        const buildNext = (p: CrmPerson): CrmPerson => {
+          const next: CrmPerson = { ...p, ...patch, stageHistory, lastUpdatedAt: now };
+          if (isContact(next)) {
+            const owner =
+              patch.ownerId !== undefined
+                ? patch.ownerId
+                : patch.sponsorId !== undefined
+                  ? patch.sponsorId
+                  : isTeamMember(p)
+                    ? (p.sponsorId ?? null)
+                    : (next.ownerId ?? next.sponsorId ?? null);
+            next.ownerId = owner;
+            next.sponsorId = owner;
+            if (
+              isTeamMember(p) &&
+              next.bizClass === "contact" &&
+              patch.pipelineStage === undefined
+            ) {
+              next.pipelineStage = undefined;
+            }
+            if (!next.archivedAt) {
+              next.archivedAt = null;
+              next.archivedBy = null;
+            }
+          } else {
+            next.ownerId = null;
+            next.archivedAt = null;
+            next.archivedBy = null;
+          }
+          return next;
+        };
+
         if (patch.pipelineStage && patch.pipelineStage !== prev.pipelineStage) {
           stageHistory = [...stageHistory, { stage: patch.pipelineStage, at: now }];
           logPerson("stage_changed", id, `Pipeline → ${patch.pipelineStage}`, {
@@ -187,17 +198,24 @@ export const usePeopleStore = create<PeopleState>()(
             to: patch.pipelineStage,
           });
         } else {
-          const p1 = patch as unknown as Record<string, unknown>;
-          const p0 = prev as unknown as Record<string, unknown>;
-          const changedKeys = Object.keys(patch).filter((k) => p1[k] !== p0[k]);
-          if (changedKeys.length) {
-            logPerson("updated", id, `Edited ${changedKeys.join(", ")}`);
+          const preview = buildNext(prev);
+          const wasArchived = isArchived(prev);
+          const nowArchived = isArchived(preview);
+          if (!wasArchived && nowArchived) {
+            logPerson("updated", id, `Archived ${prev.name}`);
+          } else if (wasArchived && !nowArchived) {
+            logPerson("updated", id, `Restored ${prev.name}`);
+          } else {
+            const p1 = patch as unknown as Record<string, unknown>;
+            const p0 = prev as unknown as Record<string, unknown>;
+            const changedKeys = Object.keys(patch).filter((k) => p1[k] !== p0[k]);
+            if (changedKeys.length) {
+              logPerson("updated", id, `Edited ${changedKeys.join(", ")}`);
+            }
           }
         }
         set({
-          people: get().people.map((p) =>
-            p.id === id ? { ...p, ...patch, stageHistory, lastUpdatedAt: now } : p,
-          ),
+          people: get().people.map((p) => (p.id === id ? buildNext(p) : p)),
         });
       },
       remove: (id) => {
@@ -239,8 +257,8 @@ export const usePeopleStore = create<PeopleState>()(
 export function missingRequiredFields(p: CrmPerson): string[] {
   const m: string[] = [];
   if (!p.name?.trim()) m.push("name");
-  if (p.bizClass === "customer") {
-    if (!p.ownerId) m.push("owner");
+  if (p.bizClass === "customer" || p.bizClass === "contact") {
+    if (!p.ownerId && !p.sponsorId) m.push("owner");
     return m;
   }
   if (p.bizClass === "ibo" || p.bizClass === "apprentice") {

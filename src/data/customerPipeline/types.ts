@@ -29,13 +29,18 @@
 import type { ContactRating } from "../rating";
 import {
   DO_NOT_CONTACT,
+  MAX_REVISIT_NOTE,
   NOT_CONTACTED,
   NOT_INTERESTED,
+  NOT_NOW,
   REFERRAL_SOURCE,
   REFERRAL_SOURCE_HINT,
   REFERRAL_SOURCE_LABEL,
+  REVISIT,
   type BoardDef,
+  type MoveRevisitOptions,
   type PipelineStep,
+  type RevisitOutcomeColumn,
   type StepHide,
 } from "../pipeline/types";
 
@@ -65,12 +70,29 @@ export const CUSTOMER_MILESTONE_LABEL: Record<CustomerMilestone, string> = {
 };
 
 /** The fixed start and outcome columns (the same ids as on the recruiting board). */
-export { DO_NOT_CONTACT, NOT_CONTACTED, NOT_INTERESTED, REFERRAL_SOURCE };
+export {
+  DO_NOT_CONTACT,
+  MAX_REVISIT_NOTE,
+  NOT_CONTACTED,
+  NOT_INTERESTED,
+  NOT_NOW,
+  REFERRAL_SOURCE,
+  REVISIT,
+  type MoveRevisitOptions,
+  type RevisitOutcomeColumn,
+};
 export type FixedCustomerColumn =
-  typeof NOT_CONTACTED | typeof REFERRAL_SOURCE | typeof NOT_INTERESTED | typeof DO_NOT_CONTACT;
+  | typeof NOT_CONTACTED
+  | typeof REVISIT
+  | typeof NOT_NOW
+  | typeof REFERRAL_SOURCE
+  | typeof NOT_INTERESTED
+  | typeof DO_NOT_CONTACT;
 
 export const FIXED_CUSTOMER_COLUMNS = [
-  { id: NOT_CONTACTED, band: "start", label: "Not contacted yet", hint: "From your list" },
+  { id: NOT_CONTACTED, band: "start", label: "Not contacted yet", hint: "Contacts to reach" },
+  { id: REVISIT, band: "start", label: "Ready to revisit", hint: "Due to follow up" },
+  { id: NOT_NOW, band: "out", label: "Not now", hint: "Revisit on a date" },
   { id: REFERRAL_SOURCE, band: "out", label: REFERRAL_SOURCE_LABEL, hint: REFERRAL_SOURCE_HINT },
   { id: NOT_INTERESTED, band: "out", label: "Not interested", hint: "Revisit in 6 months" },
   { id: DO_NOT_CONTACT, band: "out", label: "Do not contact", hint: "Hidden from reminders" },
@@ -118,27 +140,19 @@ export const STARTER_CUSTOMER_STEPS: { band: CustomerStepBand; label: string }[]
 /** Hot / Warm / Cold (src/data/rating.ts). */
 export type ListRating = ContactRating;
 
-/** `list_entries`: a name on someone's list. */
+/** Deprecated compatibility shape while migrating consumers onto CrmPerson. */
 export interface ListEntry {
   id: string;
-  /** Whose list (an apprentice or IBO). */
   ownerId: string;
   name: string;
-  /** "Work friend", "Gym", "Coffee shop". */
   howKnown: string | null;
   phone: string | null;
   email: string | null;
   notes: string | null;
   rating: ListRating | null;
-  /** The customer this name became (their first sale). */
   customerId: string | null;
-  /** The prospect this name became on the recruiting pipeline. */
   prospectId: string | null;
-  /** Who referred this name: a person (src/data/referrals; at most one of the two). */
   referredBy: string | null;
-  /** …or another name on a list (a referral source on the customer board). */
-  referredByEntry: string | null;
-  /** Who added it (the owner, or an upline helping them). */
   addedBy: string;
   createdAt: string;
   updatedAt: string;
@@ -147,13 +161,17 @@ export interface ListEntry {
 /** `customer_steps`: a leader's step between two customer milestones. */
 export type CustomerStep = PipelineStep<CustomerStepBand>;
 
-/** `customer_cards`: one per list entry on the board. */
+/** `customer_cards`: one per contact on the customer board (entryId is public.people.id). */
 export interface CustomerCard {
   entryId: string;
   /** A milestone code, a fixed column id or a step id. */
   column: string;
   /** When the card entered its current column (ISO timestamp). */
   enteredAt: string;
+  /** Optional revisit date ("YYYY-MM-DD") when parked in `not_now`, `referral_source`, or `not_interested`. */
+  revisitAt?: string | null;
+  /** Optional revisit context note (<= 500 chars) when parked in `not_now`, `referral_source`, or `not_interested`. */
+  revisitNote?: string | null;
   updatedAt: string;
 }
 
@@ -181,7 +199,6 @@ export interface CustomerMove {
 
 /** Every customer-pipeline table, as the browser store keeps it. */
 export interface CustomerPipelineData {
-  entries: ListEntry[];
   steps: CustomerStep[];
   hides: StepHide[];
   cards: CustomerCard[];

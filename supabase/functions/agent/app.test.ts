@@ -44,7 +44,7 @@ describe("POST /pair", () => {
       team: WORKSPACE,
     });
     expect(j.urls.mcp).toBe(`${BASE}/mcp`);
-    expect(j.tools.map((t: { name: string }) => t.name)).toHaveLength(20);
+    expect(j.tools.map((t: { name: string }) => t.name)).toHaveLength(45);
     expect(j.setup.claude_code).toContain(`${BASE}/mcp`);
     expect(JSON.stringify(j.setup)).not.toContain(j.connection_key);
     // only the hash of the key reached the database
@@ -137,6 +137,53 @@ describe("POST /pair", () => {
     );
     expect(db.failures[0]).toMatch(/^[0-9a-f]{32}$/);
     expect(db.failures[0]).not.toContain("203");
+  });
+
+  it("uses the proxy-appended rightmost X-Forwarded-For entry rather than spoofable leftmost values", async () => {
+    const { db, handle } = setup();
+    await handle(
+      req("/pair", {
+        method: "POST",
+        body: { code: "WWWWXXXXYYYYZZZZ", label: "a" },
+        headers: { "x-forwarded-for": "1.2.3.4, 203.0.113.55" },
+      }),
+    );
+    await handle(
+      req("/pair", {
+        method: "POST",
+        body: { code: "WWWWXXXXYYYYZZZZ", label: "a" },
+        headers: { "x-forwarded-for": "5.6.7.8, 203.0.113.55" },
+      }),
+    );
+    expect(db.failures).toHaveLength(2);
+    expect(db.failures[0]).toBe(db.failures[1]);
+  });
+
+  it("caps oversized stream draining so an unbounded upload still returns 413", async () => {
+    const { handle } = setup();
+    let chunksPulled = 0;
+    let cancelled = false;
+    const chunk = new Uint8Array(256 * 1024);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled++;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const res = await handle(
+      new Request("https://proj.supabase.co/functions/v1/agent/pair", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(res.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(chunksPulled).toBeLessThanOrEqual(16);
   });
 
   it("answers 400 for a bad request without counting it as a failed attempt", async () => {
@@ -312,22 +359,47 @@ describe("plain HTTP surface", () => {
       "list_prospects",
       "list_team",
       "list_customers",
+      "list_archived_contacts",
       "get_person",
       "add_prospect",
       "update_prospect",
+      "archive_contact",
+      "delete_contact",
+      "restore_contact",
       "update_my_profile",
       "list_upcoming_events",
       "export_events_ics",
       "set_event_answer",
+      "create_event",
+      "update_event",
+      "delete_event",
       "log_learning",
       "list_learning",
+      "delete_learning",
       "list_cards",
       "get_card",
       "list_card_tasks",
       "add_card_task",
       "update_card_task",
       "complete_card_task",
+      "delete_card_task",
       "add_card_note",
+      "delete_card_note",
+      "list_pipeline_columns",
+      "move_pipeline_card",
+      "undo_pipeline_move",
+      "list_customer_columns",
+      "move_customer_card",
+      "undo_customer_move",
+      "add_customer",
+      "update_customer",
+      "list_sales",
+      "log_sale",
+      "update_sale",
+      "delete_sale",
+      "log_check_in",
+      "list_check_ins",
+      "delete_check_in",
     ]);
     const writes = j.tools
       .filter((t: { changes_data: boolean }) => t.changes_data)
@@ -335,15 +407,50 @@ describe("plain HTTP surface", () => {
     expect(writes).toEqual([
       "add_prospect",
       "update_prospect",
+      "archive_contact",
+      "delete_contact",
+      "restore_contact",
       "update_my_profile",
       "set_event_answer",
+      "create_event",
+      "update_event",
+      "delete_event",
       "log_learning",
+      "delete_learning",
       "add_card_task",
       "update_card_task",
       "complete_card_task",
+      "delete_card_task",
       "add_card_note",
+      "delete_card_note",
+      "move_pipeline_card",
+      "undo_pipeline_move",
+      "move_customer_card",
+      "undo_customer_move",
+      "add_customer",
+      "update_customer",
+      "log_sale",
+      "update_sale",
+      "delete_sale",
+      "log_check_in",
+      "delete_check_in",
     ]);
-    expect(j.tools[0]).toMatchObject({ changes_data: false });
+    const destructive = j.tools
+      .filter((t: { destructive: boolean }) => t.destructive)
+      .map((t: { name: string }) => t.name);
+    expect(destructive).toEqual([
+      "archive_contact",
+      "delete_contact",
+      "delete_event",
+      "delete_learning",
+      "delete_card_task",
+      "delete_card_note",
+      "undo_pipeline_move",
+      "undo_customer_move",
+      "delete_sale",
+      "delete_check_in",
+    ]);
+    expect(j.tools[0]).toMatchObject({ access: "read", changes_data: false, destructive: false });
   });
 
   it("runs a tool as the connection's person through one database call", async () => {
@@ -391,7 +498,7 @@ describe("plain HTTP surface", () => {
     expect(db.toolCalls).toHaveLength(0);
   });
 
-  it("refuses a write tool on a read connection with 403, records the refusal and does not reach the database", async () => {
+  it("refuses write tools on read connections and delete tools on write connections with 403", async () => {
     const { db, handle } = setup();
     const c = await db.addConnection(KEY, "read");
     const res = await handle(
@@ -412,6 +519,33 @@ describe("plain HTTP surface", () => {
     expect(
       (await handle(req("/tools/list_prospects", { method: "POST", key: KEY, body: {} }))).status,
     ).toBe(200);
+
+    // a write connection can write but cannot call delete-tier tools
+    const writeKey = "crmak_" + "w".repeat(43);
+    const cw = await db.addConnection(writeKey, "write");
+    const delRefused = await handle(
+      req("/tools/delete_contact", { method: "POST", key: writeKey, body: { id: "p1" } }),
+    );
+    expect(delRefused.status).toBe(403);
+    expect((await delRefused.json()).error).toContain("delete access");
+    expect(db.toolCalls).toHaveLength(1);
+    expect(db.refusals[1]).toEqual({
+      connectionId: cw.id,
+      tool: "delete_contact",
+      args: { id: "p1" },
+      result: "refused: delete access required",
+    });
+
+    // a delete connection reaches the database for delete-tier tools
+    const delKey = "crmak_" + "d".repeat(43);
+    await db.addConnection(delKey, "delete");
+    db.toolResult = { id: "p1", archived_at: "2026-12-06T00:00:00Z", archived_by: "person-1" };
+    const delOk = await handle(
+      req("/tools/archive_contact", { method: "POST", key: delKey, body: { id: "p1" } }),
+    );
+    expect(delOk.status).toBe(200);
+    expect(db.toolCalls).toHaveLength(2);
+    expect(db.toolCalls[1].sql).toBe("select public.agent_archive_contact($1::text) as r");
   });
 
   it("reads a refused (too large) body to its end instead of cancelling it, so the gateway's connection is not left hanging", async () => {
@@ -736,7 +870,7 @@ describe("MCP", () => {
     expect(res.status).toBe(401);
   });
 
-  it("lists the twenty tools with schemas and read-only hints", async () => {
+  it("lists the forty-five tools with schemas, read-only hints and destructive hints", async () => {
     const { db, handle } = setup();
     await db.addConnection(KEY);
     const j = await (
@@ -745,24 +879,102 @@ describe("MCP", () => {
     const tools = j.result.tools as {
       name: string;
       inputSchema: { type: string };
-      annotations: { readOnlyHint: boolean };
+      annotations: { readOnlyHint: boolean; destructiveHint: boolean };
     }[];
-    expect(tools).toHaveLength(20);
+    expect(tools).toHaveLength(45);
     expect(tools.every((t) => t.inputSchema.type === "object")).toBe(true);
-    expect(tools.find((t) => t.name === "whoami")?.annotations.readOnlyHint).toBe(true);
-    expect(tools.find((t) => t.name === "add_prospect")?.annotations.readOnlyHint).toBe(false);
-    for (const name of ["update_my_profile", "log_learning"])
-      expect(tools.find((t) => t.name === name)?.annotations.readOnlyHint, name).toBe(false);
+    expect(tools.find((t) => t.name === "whoami")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+    expect(tools.find((t) => t.name === "add_prospect")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+    });
+    for (const name of ["update_my_profile", "log_learning", "create_event", "update_event"])
+      expect(tools.find((t) => t.name === name)?.annotations, name).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: false,
+      });
     for (const name of ["add_card_task", "update_card_task", "complete_card_task", "add_card_note"])
-      expect(tools.find((t) => t.name === name)?.annotations.readOnlyHint, name).toBe(false);
+      expect(tools.find((t) => t.name === name)?.annotations, name).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: false,
+      });
+    for (const name of [
+      "move_pipeline_card",
+      "move_customer_card",
+      "add_customer",
+      "update_customer",
+      "restore_contact",
+      "log_sale",
+      "update_sale",
+      "log_check_in",
+    ])
+      expect(tools.find((t) => t.name === name)?.annotations, name).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: false,
+      });
+    for (const name of [
+      "list_pipeline_columns",
+      "list_customer_columns",
+      "list_archived_contacts",
+      "list_sales",
+      "list_check_ins",
+    ])
+      expect(tools.find((t) => t.name === name)?.annotations, name).toMatchObject({
+        readOnlyHint: true,
+        destructiveHint: false,
+      });
     for (const name of ["list_cards", "get_card", "list_card_tasks"])
-      expect(tools.find((t) => t.name === name)?.annotations.readOnlyHint, name).toBe(true);
+      expect(tools.find((t) => t.name === name)?.annotations, name).toMatchObject({
+        readOnlyHint: true,
+        destructiveHint: false,
+      });
     for (const name of ["list_team", "list_customers", "get_person", "list_learning"])
-      expect(tools.find((t) => t.name === name)?.annotations.readOnlyHint, name).toBe(true);
-    expect(tools.find((t) => t.name === "export_events_ics")?.annotations.readOnlyHint).toBe(true);
-    expect(tools.find((t) => t.name === "list_upcoming_events")?.annotations.readOnlyHint).toBe(
-      true,
-    );
+      expect(tools.find((t) => t.name === name)?.annotations, name).toMatchObject({
+        readOnlyHint: true,
+        destructiveHint: false,
+      });
+    expect(tools.find((t) => t.name === "export_events_ics")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+    expect(tools.find((t) => t.name === "list_upcoming_events")?.annotations).toMatchObject({
+      readOnlyHint: true,
+      destructiveHint: false,
+    });
+    for (const name of [
+      "archive_contact",
+      "delete_contact",
+      "delete_event",
+      "delete_learning",
+      "delete_card_task",
+      "delete_card_note",
+      "undo_pipeline_move",
+      "undo_customer_move",
+      "delete_sale",
+      "delete_check_in",
+    ]) {
+      expect(tools.find((t) => t.name === name)?.annotations, name).toMatchObject({
+        readOnlyHint: false,
+        destructiveHint: true,
+      });
+    }
+
+    // MCP call to a destructive tool fails on a write connection without hitting DB
+    const delViaMcp = await (
+      await handle(
+        rpc(KEY, {
+          jsonrpc: "2.0",
+          id: 4,
+          method: "tools/call",
+          params: { name: "delete_sale", arguments: { sale_id: "s1" } },
+        }),
+      )
+    ).json();
+    expect(delViaMcp.result.isError).toBe(true);
+    expect(db.toolCalls).toHaveLength(0);
   });
 
   it("returns the export as the .ics text itself, not as quoted JSON", async () => {

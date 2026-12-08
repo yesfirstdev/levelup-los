@@ -9,7 +9,7 @@
 -- condition under PostgREST too, so nothing is pretended in this file.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(39);
+select plan(64);
 
 -- The test team: workspace agw. Leader Lena (agl), apprentice Alex (aga), IBO Bea (agb) and a
 -- candidate Dana (agd: a prospect with a login). Alex sponsors prospects agp1 and agp2, Bea sponsors
@@ -106,11 +106,19 @@ insert into public.agent_connections (id, user_id, person_id, workspace_id, labe
 -- The whitelist -----------------------------------------------------------------------------------
 select is((select array_agg(p.proname::text order by p.proname::text collate "C") from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname like 'agent\_%'),
-  array['agent_add_card_note', 'agent_add_card_task', 'agent_add_prospect', 'agent_complete_card_task', 'agent_export_events_ics',
-        'agent_get_card', 'agent_get_person', 'agent_list_card_tasks', 'agent_list_cards', 'agent_list_customers',
-        'agent_list_learning', 'agent_list_prospects', 'agent_list_team', 'agent_list_upcoming_events', 'agent_log_learning',
-        'agent_set_event_answer', 'agent_update_card_task', 'agent_update_my_profile', 'agent_update_prospect', 'agent_whoami'],
-  'the agent_ functions in public are exactly the twenty tools');
+  array['agent_add_card_note', 'agent_add_card_task', 'agent_add_customer', 'agent_add_prospect',
+        'agent_archive_contact', 'agent_complete_card_task', 'agent_create_event', 'agent_delete_card_note',
+        'agent_delete_card_task', 'agent_delete_check_in', 'agent_delete_contact', 'agent_delete_event',
+        'agent_delete_learning', 'agent_delete_sale', 'agent_export_events_ics', 'agent_get_card',
+        'agent_get_person', 'agent_list_archived_contacts', 'agent_list_card_tasks', 'agent_list_cards',
+        'agent_list_check_ins', 'agent_list_customer_columns', 'agent_list_customers', 'agent_list_learning',
+        'agent_list_pipeline_columns', 'agent_list_prospects', 'agent_list_sales', 'agent_list_team',
+        'agent_list_upcoming_events', 'agent_log_check_in', 'agent_log_learning', 'agent_log_sale',
+        'agent_move_customer_card', 'agent_move_pipeline_card', 'agent_restore_contact', 'agent_set_event_answer',
+        'agent_undo_customer_move', 'agent_undo_pipeline_move', 'agent_update_card_task', 'agent_update_customer',
+        'agent_update_event', 'agent_update_my_profile', 'agent_update_prospect', 'agent_update_sale',
+        'agent_whoami'],
+  'the agent_ functions in public are exactly the forty-five tools');
 select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.proname like 'agent\_%' and p.prosecdef), 0,
   'none of them is SECURITY DEFINER (they run as the person, so row-level security applies)');
@@ -160,6 +168,31 @@ select throws_ok($$select public.agent_get_person('agp1')$$, '42501', null, 'get
 select throws_ok($$select public.agent_update_my_profile('{"phone": "1"}'::jsonb)$$, '42501', null, 'update_my_profile');
 select throws_ok($$select public.agent_log_learning('pages', 'x', 5)$$, '42501', null, 'log_learning');
 select throws_ok($$select public.agent_list_learning()$$, '42501', null, 'list_learning');
+select throws_ok($$select public.agent_list_pipeline_columns()$$, '42501', null, 'list_pipeline_columns');
+select throws_ok($$select public.agent_move_pipeline_card('agp1', 'first_meeting')$$, '42501', null, 'move_pipeline_card');
+select throws_ok($$select public.agent_add_customer('Sneaky Customer')$$, '42501', null, 'add_customer');
+select throws_ok($$select public.agent_update_customer('x', '{"notes": "sneaky"}'::jsonb)$$, '42501', null, 'update_customer');
+select throws_ok($$select public.agent_log_check_in('agp1', 'sneaky')$$, '42501', null, 'log_check_in');
+select throws_ok($$select public.agent_list_check_ins()$$, '42501', null, 'list_check_ins');
+select throws_ok($$select public.agent_list_archived_contacts()$$, '42501', null, 'list_archived_contacts');
+select throws_ok($$select public.agent_archive_contact('agp1')$$, '42501', null, 'archive_contact');
+select throws_ok($$select public.agent_delete_contact('agp1')$$, '42501', null, 'delete_contact');
+select throws_ok($$select public.agent_restore_contact('agp1')$$, '42501', null, 'restore_contact');
+select throws_ok($$select public.agent_create_event('Sneaky', current_date)$$, '42501', null, 'create_event');
+select throws_ok($$select public.agent_update_event('age1', '{"notes":"sneaky"}'::jsonb)$$, '42501', null, 'update_event');
+select throws_ok($$select public.agent_delete_event('age1')$$, '42501', null, 'delete_event');
+select throws_ok($$select public.agent_delete_learning('x')$$, '42501', null, 'delete_learning');
+select throws_ok($$select public.agent_delete_card_task('x')$$, '42501', null, 'delete_card_task');
+select throws_ok($$select public.agent_delete_card_note('x')$$, '42501', null, 'delete_card_note');
+select throws_ok($$select public.agent_undo_pipeline_move('x')$$, '42501', null, 'undo_pipeline_move');
+select throws_ok($$select public.agent_list_customer_columns()$$, '42501', null, 'list_customer_columns');
+select throws_ok($$select public.agent_move_customer_card('x', 'contact')$$, '42501', null, 'move_customer_card');
+select throws_ok($$select public.agent_undo_customer_move('x')$$, '42501', null, 'undo_customer_move');
+select throws_ok($$select public.agent_list_sales()$$, '42501', null, 'list_sales');
+select throws_ok($$select public.agent_log_sale('x', 'Item', 10, 5)$$, '42501', null, 'log_sale');
+select throws_ok($$select public.agent_update_sale('x', '{"pv":1}'::jsonb)$$, '42501', null, 'update_sale');
+select throws_ok($$select public.agent_delete_sale('x')$$, '42501', null, 'delete_sale');
+select throws_ok($$select public.agent_delete_check_in('x')$$, '42501', null, 'delete_check_in');
 -- even with a real connection id of the same login, set by the caller
 select set_config('app.agent_connection_id', pg_temp.conn(1)::text, true);
 select throws_ok($$select public.agent_whoami()$$, '42501', null, 'with a live connection id set by the caller: whoami');

@@ -183,8 +183,11 @@ export function missedAudience(
   }
   const out = new Set(team);
   for (const p of people) {
-    if (effectiveBizClass(p, now) !== "customer" || skip?.has(p.id) || !p.ownerId) continue;
-    if (p.ownerId === viewerId || team.has(p.ownerId)) out.add(p.id);
+    const owner = p.ownerId ?? p.sponsorId;
+    if (effectiveBizClass(p, now) !== "customer" || p.archivedAt || skip?.has(p.id) || !owner) {
+      continue;
+    }
+    if (owner === viewerId || team.has(owner)) out.add(p.id);
   }
   return out;
 }

@@ -1,14 +1,28 @@
 import { pageTitle } from "@/lib/brand";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { PipelinePage, type PipelineTab } from "@/modules/pipeline/PipelinePage";
+import { PipelinePage } from "@/modules/pipeline/PipelinePage";
 
-interface PipelineSearch {
+export interface PipelineSearch {
+  board?: "customer" | "recruiting";
+  scope?: "team" | "mine";
+  view?: "board" | "list";
+  person?: string;
+  /** Legacy compatibility param from old Conversions tab links; opens Hotspots cleanly. */
   tab?: "conversions";
 }
 
-/** `/pipeline?tab=conversions` opens the Conversions tab; the Board is the default. */
+function parsePersonParam(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 export const Route = createFileRoute("/pipeline")({
   validateSearch: (search: Record<string, unknown>): PipelineSearch => ({
+    board: search.board === "customer" || search.board === "recruiting" ? search.board : undefined,
+    scope: search.scope === "team" || search.scope === "mine" ? search.scope : undefined,
+    view: search.view === "board" || search.view === "list" ? search.view : undefined,
+    person: parsePersonParam(search.person),
     tab: search.tab === "conversions" ? "conversions" : undefined,
   }),
   head: () => ({ meta: [{ title: pageTitle("Pipeline") }] }),
@@ -18,17 +32,31 @@ export const Route = createFileRoute("/pipeline")({
 function PipelineRoute() {
   const search = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
-  const tab: PipelineTab = search.tab ?? "board";
+
+  const updateSearch = (patch: Partial<PipelineSearch>) => {
+    navigate({
+      search: (prev) => {
+        const next: PipelineSearch = { ...prev, ...patch };
+        return {
+          board: next.board,
+          scope: next.scope,
+          view: next.view,
+          person: next.person,
+        };
+      },
+      replace: true,
+      resetScroll: false,
+    });
+  };
+
   return (
     <PipelinePage
-      tab={tab}
-      onTab={(t) =>
-        navigate({
-          search: { tab: t === "conversions" ? "conversions" : undefined },
-          replace: true,
-          resetScroll: false,
-        })
-      }
+      board={search.board}
+      scope={search.scope}
+      view={search.view}
+      personId={search.person}
+      initialHotspotsOpen={search.tab === "conversions"}
+      onUpdateSearch={updateSearch}
     />
   );
 }

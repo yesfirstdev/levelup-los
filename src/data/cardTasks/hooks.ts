@@ -3,14 +3,16 @@
  * viewer may not see has no tasks or notes for them.
  */
 import { useMemo } from "react";
-import { usePeopleStore } from "@/stores/peopleStore";
-import { visibleIdSet } from "../access";
+import { isArchived, isContact, usePeopleStore } from "@/stores/peopleStore";
+import { contactOwnerId } from "../access";
+import { useVisibleIds } from "../people";
 import { useViewer } from "../session";
+import { canSeeContactFor, canSeeRecruitingFor, useUplinePrivacyMap } from "../uplinePrivacy";
 import { useWorkspaceTimezone } from "../workspaceTimezone";
 import { useChatPeople } from "../chat/hooks";
 import { useCustomerPipelineStore } from "../customerPipeline/store";
 import { useDoNotContactIds } from "../customerPipeline/hooks";
-import { visibleEntries } from "../customerPipeline/rules";
+import { visibleCustomerContacts } from "../customerPipeline/rules";
 import { usePipelineStore } from "../pipeline/store";
 import { registeredInProgressIds } from "../pipeline/afterRegistered";
 import { useRemoteStore } from "../remote/extras";
@@ -45,15 +47,15 @@ export function useCardNotes(ref: CardRef | null): CardNote[] {
   return useMemo(() => (ref ? notesOf(notes, ref) : NONE_NOTES), [notes, ref?.board, ref?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 }
 
-/** Who owns a card, by the stores: a prospect's sponsor, a list name's owner. */
+/** Who owns a card, by the unified people store: contact's owner or team member's sponsor. */
 function useOwnerOf(): (ref: CardRef) => string | null {
   const people = usePeopleStore((s) => s.people);
-  const entries = useCustomerPipelineStore((s) => s.entries);
   return useMemo(() => {
-    const sponsor = new Map(people.map((p) => [p.id, p.sponsorId ?? null]));
-    const owner = new Map(entries.map((e) => [e.id, e.ownerId]));
-    return (ref) => (ref.board === "recruiting" ? sponsor.get(ref.id) : owner.get(ref.id)) ?? null;
-  }, [people, entries]);
+    const owners = new Map(
+      people.map((p) => [p.id, isContact(p) ? contactOwnerId(p) : (p.sponsorId ?? null)]),
+    );
+    return (ref) => owners.get(ref.id) ?? null;
+  }, [people]);
 }
 
 /** One card's summary (the card panel and the profile). */
@@ -73,8 +75,8 @@ export function useCardSummary(ref: CardRef): CardSummary {
 }
 
 /**
- * The summaries of every card on one board that has a task or a note, by the card's own id (the
- * prospect's, or the list name's). A card with none has no entry: nothing is drawn for it.
+ * The summaries of every card on one board that has a task or a note, by the card's own id.
+ * A card with none has no entry: nothing is drawn for it.
  */
 export function useCardSummaries(board: CardBoard): ReadonlyMap<string, CardSummary> {
   const tasks = useCardTasksStore((s) => s.tasks);
@@ -102,10 +104,13 @@ export function useAssigneeChoices(ref: CardRef): string[] {
 
 /**
  * The viewer's open tasks due today or overdue (in the team's calendar), for Home: assigned to them,
- * or unassigned on a card they own. Cards off the board and in "Do not contact" leave theirs out.
+ * or unassigned on a card they own. Archived contacts, cards off the board, and "Do not contact"
+ * cards leave theirs out.
  */
 export function useDueTasks(): DueTask[] {
   const viewer = useViewer();
+  const privacy = useUplinePrivacyMap();
+  const ids = useVisibleIds();
   const tasks = useCardTasksStore((s) => s.tasks);
   const people = usePeopleStore((s) => s.people);
   const cards = usePipelineStore((s) => s.cards);
@@ -115,14 +120,12 @@ export function useDueTasks(): DueTask[] {
   const uplineRows = useRemoteStore((s) => s.chain);
   const def = useBoardDef("recruiting");
   const uplines = useMemo(() => uplineRows.map((c) => c.personId), [uplineRows]);
-  const entries = useCustomerPipelineStore((s) => s.entries);
   const customerCards = useCustomerPipelineStore((s) => s.cards);
   const skip = useDoNotContactIds();
   const timeZone = useWorkspaceTimezone();
   return useMemo(() => {
     if (!viewer || viewer.role === "candidate" || !tasks.some((t) => !t.done && t.dueDate))
       return NONE_DUE;
-    const ids = visibleIdSet(people, viewer);
     const map = new Map<string, { ownerId: string; name: string; customerId?: string | null }>();
     const stored = new Map(cards.map((c) => [c.personId, c]));
     // Registered people whose card is in progress after Registered (none unless a team has steps there).
@@ -131,32 +134,39 @@ export function useDueTasks(): DueTask[] {
       { people, steps, hides, cards, moves, uplines, def, timeZone, now: new Date() },
     );
     for (const p of people) {
-      if (
-        (p.bizClass !== "prospect" && !inProgress.has(p.id)) ||
-        !p.sponsorId ||
-        !ids.has(p.id) ||
-        skip.has(p.id)
-      )
-        continue;
+      if (!ids.has(p.id) || isArchived(p) || skip.has(p.id)) continue;
       const c = stored.get(p.id);
       if (c?.droppedAt || c?.column === "do_not_contact") continue;
-      map.set(`recruiting:${p.id}`, { ownerId: p.sponsorId, name: p.name });
+      if (isContact(p)) {
+        const owner = contactOwnerId(p);
+        const onBoard = p.bizClass === "prospect" || Boolean(c);
+        if (!owner || !onBoard || !canSeeRecruitingFor(viewer, p, privacy, people)) continue;
+        map.set(`recruiting:${p.id}`, { ownerId: owner, name: p.name });
+      } else if (inProgress.has(p.id) && p.sponsorId) {
+        map.set(`recruiting:${p.id}`, { ownerId: p.sponsorId, name: p.name });
+      }
     }
-    const storedEntry = new Map(customerCards.map((c) => [c.entryId, c]));
-    for (const e of visibleEntries(entries, people, viewer)) {
-      if (storedEntry.get(e.id)?.column === "do_not_contact") continue;
-      if ((e.customerId && skip.has(e.customerId)) || (e.prospectId && skip.has(e.prospectId)))
-        continue;
-      map.set(`customer:${e.id}`, { ownerId: e.ownerId, name: e.name, customerId: e.customerId });
+    const storedCustomer = new Map(customerCards.map((c) => [c.entryId, c]));
+    for (const p of visibleCustomerContacts(people, viewer, privacy)) {
+      if (skip.has(p.id)) continue;
+      if (storedCustomer.get(p.id)?.column === "do_not_contact") continue;
+      const owner = contactOwnerId(p);
+      if (!owner) continue;
+      map.set(`customer:${p.id}`, {
+        ownerId: owner,
+        name: p.name,
+        customerId: p.bizClass === "customer" ? p.id : null,
+      });
     }
     const due = dueTasksFor(tasks, viewer.personId, map, { now: new Date(), timeZone });
     return due.length ? due : NONE_DUE;
   }, [
     viewer,
+    privacy,
+    ids,
     tasks,
     people,
     cards,
-    entries,
     customerCards,
     skip,
     timeZone,
@@ -183,4 +193,49 @@ export function usePersonLookup(): (
     },
     [people],
   );
+}
+
+export interface CardTaskLookup {
+  task: CardTask;
+  board: CardBoard;
+  cardId: string;
+  cardName: string | null;
+}
+
+/** Visible card tasks keyed by id, with their board and card subject's name (for Inbox notifications). */
+export function useCardTaskIndex(): ReadonlyMap<string, CardTaskLookup> {
+  const tasks = useCardTasksStore((s) => s.tasks);
+  const people = usePeopleStore((s) => s.people);
+  const ids = useVisibleIds();
+  const viewer = useViewer();
+  const privacy = useUplinePrivacyMap();
+  return useMemo(() => {
+    const out = new Map<string, CardTaskLookup>();
+    if (!viewer || viewer.role === "candidate") return out;
+    const byId = new Map(people.map((p) => [p.id, p]));
+    for (const task of tasks) {
+      if (task.personId && ids.has(task.personId)) {
+        const p = byId.get(task.personId);
+        if (p && (!isContact(p) || canSeeRecruitingFor(viewer, p, privacy, people))) {
+          out.set(task.id, {
+            task,
+            board: "recruiting",
+            cardId: task.personId,
+            cardName: p.name,
+          });
+        }
+      } else if (task.entryId && ids.has(task.entryId)) {
+        const p = byId.get(task.entryId);
+        if (p && isContact(p) && canSeeContactFor(viewer, p, privacy, people)) {
+          out.set(task.id, {
+            task,
+            board: "customer",
+            cardId: task.entryId,
+            cardName: p.name,
+          });
+        }
+      }
+    }
+    return out;
+  }, [tasks, people, ids, viewer, privacy]);
 }

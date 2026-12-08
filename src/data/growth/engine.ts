@@ -36,8 +36,10 @@
  */
 import { differenceInCalendarDays, getDaysInMonth } from "date-fns";
 import { parseDate } from "@/lib/dates";
-import type { CrmPerson } from "@/stores/peopleStore";
+import { isArchived, isContact, isTeamMember, type CrmPerson } from "@/stores/personClass";
 import type { Sale } from "@/stores/crmStore";
+import { contactOwnerId } from "../access";
+import type { MonthlySalesTotal } from "../remote/extras";
 import { GROUP_PV_INCLUDES_OWN, GROWTH_MILESTONES } from "./milestones";
 import type {
   GrowthLeg,
@@ -59,6 +61,12 @@ export interface GrowthInput {
   marks: MilestoneMark[];
   /** History the app recorded for count milestones (left out = nothing recorded). */
   history?: MilestoneHistory[];
+  /**
+   * Monthly aggregate PV/revenue totals (from `downline_monthly_sales_totals()`
+   * or local privacy aggregation) so `sales_access = 'totals_only'` downlines
+   * still contribute exact PV without leaking granular orders.
+   */
+  salesTotals?: MonthlySalesTotal[];
 }
 
 // ---------------------------------------------------------------------------
@@ -113,14 +121,23 @@ export function registeredOn(p: CrmPerson): string | null {
 
 /**
  * Whose PV a sale counts toward: its `personId` when set; otherwise the
- * customer's owner, or the buyer themselves when they're a business person
- * (a personal order).
+ * contact's owning team member (walking contact chains cycle-safely), or the
+ * buyer themselves when they're a team member (a personal order).
  */
 export function saleSellerId(sale: Sale, byId: Map<string, CrmPerson>): string | undefined {
   if (sale.personId) return sale.personId;
   const buyer = byId.get(sale.customerId);
   if (!buyer) return undefined;
-  return buyer.bizClass === "customer" ? (buyer.ownerId ?? undefined) : buyer.id;
+  if (!isContact(buyer)) return buyer.id;
+  const seen = new Set<string>([buyer.id]);
+  let owner = contactOwnerId(buyer) ?? undefined;
+  while (owner && !seen.has(owner)) {
+    seen.add(owner);
+    const next = byId.get(owner);
+    if (!next || isTeamMember(next)) return owner;
+    owner = contactOwnerId(next) ?? undefined;
+  }
+  return owner;
 }
 
 /** A personal order: the buyer is the seller. */
@@ -177,11 +194,31 @@ function byPersonAndCode<T extends { personId: string; code: GrowthMilestoneCode
   return out;
 }
 
-/** Business-path children by sponsor id (customers never count toward a team). */
+/** Tier-1 team children by sponsor id (Contacts never enter Growth Path legs/descendants). */
 function businessKids(people: CrmPerson[]): Map<string, string[]> {
   const kids = new Map<string, string[]>();
   for (const p of people) {
-    if (p.bizClass === "customer" || !p.sponsorId || p.sponsorId === p.id) continue;
+    if (!isTeamMember(p) || !p.sponsorId || p.sponsorId === p.id) continue;
+    const arr = kids.get(p.sponsorId) ?? [];
+    arr.push(p.id);
+    kids.set(p.sponsorId, arr);
+  }
+  return kids;
+}
+
+/** Team + active prospect children by sponsor id (for `teamStructure` / mindmap `includeProspects`). */
+function structureKids(people: CrmPerson[]): Map<string, string[]> {
+  const kids = new Map<string, string[]>();
+  for (const p of people) {
+    if (
+      p.bizClass === "customer" ||
+      p.bizClass === "contact" ||
+      isArchived(p) ||
+      !p.sponsorId ||
+      p.sponsorId === p.id
+    ) {
+      continue;
+    }
     const arr = kids.get(p.sponsorId) ?? [];
     arr.push(p.id);
     kids.set(p.sponsorId, arr);
@@ -211,16 +248,35 @@ function buildIndex(input: GrowthInput, today: string): Index {
     if (!days) byMonth.set(month, (days = new Array(daysInMonth(month)).fill(0)));
     days[dayOf(s.date) - 1] += pv;
   }
+  // Fold aggregate monthly sales totals (e.g. `sales_access = 'totals_only'` or
+  // `contacts_access = 'private'`) with a zero-double-counting delta guard.
+  const thisMonth = monthOfDate(today);
+  const todayDayIdx = Math.max(0, dayOf(today) - 1);
+  for (const t of input.salesTotals ?? []) {
+    if (!t.month || t.month > thisMonth) continue;
+    const aggPv = Number(t.totalPv ?? 0);
+    if (!(aggPv > 0)) continue;
+    let byMonth = daily.get(t.personId);
+    if (!byMonth) daily.set(t.personId, (byMonth = new Map()));
+    let days = byMonth.get(t.month);
+    if (!days) byMonth.set(t.month, (days = new Array(daysInMonth(t.month)).fill(0)));
+    const rawTotal = days.reduce((sum, v) => sum + v, 0);
+    const delta = Math.max(0, aggPv - rawTotal);
+    if (delta > 0) {
+      const idx = t.month === thisMonth ? Math.min(todayDayIdx, days.length - 1) : days.length - 1;
+      days[idx] += delta;
+    }
+  }
   const overrides = new Map<string, Map<string, PvOverride>>();
   for (const o of input.overrides) {
-    if (o.month > monthOfDate(today)) continue;
+    if (o.month > thisMonth) continue;
     let m = overrides.get(o.personId);
     if (!m) overrides.set(o.personId, (m = new Map()));
     m.set(o.month, o);
   }
   return {
     today,
-    month: monthOfDate(today),
+    month: thisMonth,
     byId,
     kids,
     daily,
@@ -248,7 +304,8 @@ function indexFor(input: GrowthInput, today: string): Index {
     c.input.sales === input.sales &&
     c.input.overrides === input.overrides &&
     c.input.marks === input.marks &&
-    c.input.history === input.history
+    c.input.history === input.history &&
+    c.input.salesTotals === input.salesTotals
   ) {
     return c.index;
   }
@@ -392,7 +449,7 @@ export function teamStructure(
   opts: { includeProspects?: boolean | ((p: CrmPerson) => boolean) } = {},
 ): TeamStructure {
   const byId = new Map(people.map((p) => [p.id, p]));
-  const kids = businessKids(people);
+  const kids = structureKids(people);
   const counts = (id: string) => {
     const p = byId.get(id);
     if (!p) return false;

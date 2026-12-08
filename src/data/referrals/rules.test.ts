@@ -10,7 +10,6 @@ import {
   referralWrites,
   referredLine,
   referrerRef,
-  type RefEntry,
   type RefPerson,
   type ReferralSourceCard,
 } from "./rules";
@@ -21,27 +20,16 @@ const person = (id: string, name: string, extra: Partial<RefPerson> = {}): RefPe
   bizClass: "prospect",
   ...extra,
 });
-const entry = (id: string, name: string, extra: Partial<RefEntry> = {}): RefEntry => ({
-  id,
-  name,
-  ownerId: "1",
-  customerId: null,
-  prospectId: null,
-  referredBy: null,
-  referredByEntry: null,
-  ...extra,
-});
 const P = (id: string) => ({ kind: "person" as const, id });
 const E = (id: string) => ({ kind: "entry" as const, id });
 
 describe("referrer links", () => {
-  it("reads and writes the two link fields", () => {
+  it("reads and writes the unified referredBy link", () => {
     expect(referrerRef({ referredBy: "9" })).toEqual(P("9"));
-    expect(referrerRef({ referredByEntry: "le-1" })).toEqual(E("le-1"));
-    expect(referrerRef({ referredBy: null, referredByEntry: null })).toBeNull();
-    expect(linksFor(P("9"))).toEqual({ referredBy: "9", referredByEntry: null });
-    expect(linksFor(E("le-1"))).toEqual({ referredBy: null, referredByEntry: "le-1" });
-    expect(linksFor(null)).toEqual({ referredBy: null, referredByEntry: null });
+    expect(referrerRef({ referredBy: null })).toBeNull();
+    expect(linksFor(P("9"))).toEqual({ referredBy: "9" });
+    expect(linksFor(E("le-1"))).toEqual({ referredBy: "le-1" });
+    expect(linksFor(null)).toEqual({ referredBy: null });
   });
 
   it("words the count", () => {
@@ -52,11 +40,12 @@ describe("referrer links", () => {
 });
 
 describe("referralIndex", () => {
-  it("links a prospect to the person who referred them, both ways", () => {
-    const idx = referralIndex(
-      [person("s", "Sarah Kim"), person("a", "Ann Lee", { referredBy: "s" }), person("b", "Bo")],
-      [],
-    );
+  it("links a contact to the person who referred them, both ways", () => {
+    const idx = referralIndex([
+      person("s", "Sarah Kim"),
+      person("a", "Ann Lee", { referredBy: "s" }),
+      person("b", "Bo"),
+    ]);
     expect(idx.referrerOf(P("a"))?.name).toBe("Sarah Kim");
     expect(idx.referrerOf(P("b"))).toBeNull();
     expect(idx.referralsOf(P("s")).map((c) => c.name)).toEqual(["Ann Lee"]);
@@ -64,100 +53,72 @@ describe("referralIndex", () => {
     expect(idx.count(P("a"))).toBe(0);
   });
 
-  it("lets a name on a list refer other names and people", () => {
-    const idx = referralIndex(
-      [person("p1", "Tom Hale", { referredByEntry: "le-s" })],
-      [entry("le-s", "Wendy Shaw"), entry("le-1", "Kara Bloom", { referredByEntry: "le-s" })],
-    );
+  it("lets a unified contact refer other contacts and resolves both person and entry refs", () => {
+    const idx = referralIndex([
+      person("le-s", "Wendy Shaw", { bizClass: "contact" }),
+      person("le-1", "Kara Bloom", { bizClass: "contact", referredBy: "le-s" }),
+      person("p1", "Tom Hale", { referredBy: "le-s" }),
+    ]);
     const refs = idx.referralsOf(E("le-s"));
     expect(refs.map((c) => c.name)).toEqual(["Kara Bloom", "Tom Hale"]);
-    expect(refs[0].ref).toEqual(E("le-1"));
+    expect(refs[0].ref).toEqual(P("le-1"));
     expect(refs[1].ref).toEqual(P("p1"));
     expect(idx.referrerOf(P("p1"))?.entryId).toBe("le-s");
-  });
-
-  it("treats a name and the people it became as one contact", () => {
-    // Kara was referred on the list, then became a customer and a prospect.
-    const idx = referralIndex(
-      [person("s", "Sarah Kim"), person("c1", "Kara Bloom", { bizClass: "customer" })],
-      [
-        entry("le-k", "Kara Bloom", { customerId: "c1", prospectId: "p9", referredBy: "s" }),
-        // Sarah's own name on a list: her referrals count once.
-        entry("le-s", "Sarah Kim", { prospectId: "s" }),
-      ],
-    );
-    expect(idx.referrerOf(P("c1"))?.name).toBe("Sarah Kim");
-    expect(idx.referrerOf(E("le-k"))?.personId).toBe("s");
-    expect(idx.count(E("le-s"))).toBe(1);
-    expect(idx.count(P("s"))).toBe(1);
-    const kara = idx.contact(E("le-k"))!;
-    expect(kara.ref).toEqual(P("c1"));
-    expect(kara.entryId).toBe("le-k");
-    expect(kara.bizClass).toBe("customer");
-    expect(idx.same(P("c1"), E("le-k"))).toBe(true);
-    // Rows: the name first, then the people.
-    expect(idx.rows(P("c1"))).toEqual([E("le-k"), P("c1")]);
+    expect(idx.same(P("le-s"), E("le-s"))).toBe(true);
+    expect(idx.rows(E("le-s"))).toEqual([P("le-s")]);
   });
 
   it("hides referrers and referred people the viewer can't see", () => {
-    // Jamal's prospect referred by Jamal's private customer: his upline sees
-    // the prospect, not the customer.
-    const idx = referralIndex(
-      [person("9", "Carlos", { referredBy: "c8" }), person("21", "Andre", { referredBy: "9" })],
-      [],
-    );
+    const idx = referralIndex([
+      person("9", "Carlos", { referredBy: "c8" }),
+      person("21", "Andre", { referredBy: "9" }),
+    ]);
     expect(idx.referrerOf(P("9"))).toBeNull();
     expect(idx.referrerOf(P("21"))?.name).toBe("Carlos");
     expect(idx.contact(P("c8"))).toBeNull();
     expect(idx.count(P("c8"))).toBe(0);
   });
 
-  it("never counts a contact as its own referral", () => {
-    const idx = referralIndex(
-      [person("p", "Kim", { referredByEntry: "le-k" })],
-      [entry("le-k", "Kim", { prospectId: "p" })],
-    );
+  it("never counts a person as their own referral", () => {
+    const idx = referralIndex([person("p", "Kim", { referredBy: "p" })]);
     expect(idx.referrerOf(P("p"))).toBeNull();
-    expect(idx.count(E("le-k"))).toBe(0);
+    expect(idx.count(P("p"))).toBe(0);
   });
 });
 
 describe("referralError", () => {
-  const idx = referralIndex(
-    [person("s", "Sarah"), person("p", "Kim")],
-    [entry("le-k", "Kim", { prospectId: "p" })],
-  );
+  const idx = referralIndex([person("s", "Sarah"), person("p", "Kim")]);
   it("allows anyone the viewer sees", () => {
     expect(referralError(idx, P("p"), P("s"))).toBeNull();
   });
-  it("refuses yourself, also through a linked name", () => {
+  it("refuses yourself (with either person or entry ref kind)", () => {
     expect(referralError(idx, P("p"), P("p"))).toMatch(/themselves/);
-    expect(referralError(idx, E("le-k"), P("p"))).toMatch(/themselves/);
+    expect(referralError(idx, E("p"), P("p"))).toMatch(/themselves/);
   });
   it("refuses someone the viewer can't see", () => {
     expect(referralError(idx, P("p"), P("hidden"))).toMatch(/can see/);
   });
   it("refuses someone they referred", () => {
-    const i2 = referralIndex([person("s", "Sarah"), person("t", "Ty", { referredBy: "s" })], []);
+    const i2 = referralIndex([person("s", "Sarah"), person("t", "Ty", { referredBy: "s" })]);
     expect(referralError(i2, P("s"), P("t"))).toMatch(/Ty was referred by them/);
     expect(referralError(i2, P("t"), P("s"))).toBeNull();
   });
 });
 
 describe("referralWrites", () => {
-  const none = { referredBy: null, referredByEntry: null };
-  it("puts the link on the first row and clears the others", () => {
+  const none = { referredBy: null };
+  it("puts the link on the first row and clears any extra rows", () => {
     const rows = [
-      { ref: E("le-k"), links: none },
-      { ref: P("p"), links: { referredBy: "x", referredByEntry: null } },
+      { ref: P("p"), links: none },
+      { ref: P("p2"), links: { referredBy: "x" } },
     ];
     expect(referralWrites(rows, P("s"))).toEqual([
-      { ref: E("le-k"), links: { referredBy: "s", referredByEntry: null } },
-      { ref: P("p"), links: none },
+      { ref: P("p"), links: { referredBy: "s" } },
+      { ref: P("p2"), links: none },
     ]);
   });
   it("leaves rows that are already right, and clears every row for nobody", () => {
-    const rows = [{ ref: P("p"), links: { referredBy: "s", referredByEntry: null } }];
+    const rows = [{ ref: P("p"), links: { referredBy: "s" } }];
     expect(referralWrites(rows, P("s"))).toEqual([]);
     expect(referralWrites(rows, null)).toEqual([{ ref: P("p"), links: none }]);
   });

@@ -1,18 +1,22 @@
 /**
  * Referrals: hooks (re-exported from "@/data"). Everything is limited to what
- * the viewer may see: their visible people (team, prospects, own customers)
- * and the lists they may see. A referrer they can't see isn't shown.
+ * the viewer may see: their visible team and contacts. A referrer they can't
+ * see isn't shown; archived contacts are excluded from choices and reminders.
  */
 import { useMemo } from "react";
 import { localDate } from "@/lib/dates";
-import { effectiveBizClass, usePeopleStore, type CrmPerson } from "@/stores/peopleStore";
-import type { Viewer } from "../access";
-import { useVisibleIds } from "../people";
+import {
+  effectiveBizClass,
+  isArchived,
+  isContact,
+  usePeopleStore,
+  type CrmPerson,
+} from "@/stores/peopleStore";
+import { contactOwnerId, type UplinePrivacyMap, type Viewer } from "../access";
+import { getVisibleIdSet, useVisibleIds } from "../people";
 import { useViewer } from "../session";
-import { visibleIdSet } from "../access";
+import { canSeeContactFor, canSeeRecruitingFor, useUplinePrivacyMap } from "../uplinePrivacy";
 import { useCustomerPipelineStore } from "../customerPipeline/store";
-import { visibleEntries } from "../customerPipeline/rules";
-import type { ListEntry } from "../customerPipeline/types";
 import { usePipelineStore } from "../pipeline/store";
 import type { PipelineCard } from "../pipeline/types";
 import { REFERRAL_SOURCE } from "../pipeline/types";
@@ -30,48 +34,32 @@ import {
 
 let cache: {
   people: CrmPerson[];
-  entries: ListEntry[];
   ids: Set<string>;
   index: ReferralIndex;
 } | null = null;
 
-/** The index over what the viewer sees (computed once per change of the tables). */
-export function buildReferralIndex(
-  people: CrmPerson[],
-  entries: ListEntry[],
-  ids: Set<string>,
-  viewer: Viewer,
-): ReferralIndex {
-  if (cache?.people === people && cache.entries === entries && cache.ids === ids)
-    return cache.index;
-  const index = referralIndex(
-    people.filter((p) => ids.has(p.id)),
-    visibleEntries(entries, people, viewer),
-  );
-  cache = { people, entries, ids, index };
+/** The index over what the viewer sees (computed once per change of the table). */
+export function buildReferralIndex(people: CrmPerson[], ids: Set<string>): ReferralIndex {
+  if (cache?.people === people && cache.ids === ids) return cache.index;
+  const index = referralIndex(people.filter((p) => ids.has(p.id)));
+  cache = { people, ids, index };
   return index;
 }
 
 /** Non-reactive: the index for the signed-in viewer (mutations). */
-export function currentReferralIndex(viewer: Viewer): ReferralIndex {
+export function currentReferralIndex(): ReferralIndex {
   const people = usePeopleStore.getState().people;
-  const entries = useCustomerPipelineStore.getState().entries;
-  return buildReferralIndex(people, entries, visibleIdSet(people, viewer), viewer);
+  return buildReferralIndex(people, getVisibleIdSet());
 }
 
-/** Who referred whom, over everyone and every list name the viewer sees. */
+/** Who referred whom, over everyone the viewer sees. */
 export function useReferralIndex(): ReferralIndex {
   const people = usePeopleStore((s) => s.people);
-  const entries = useCustomerPipelineStore((s) => s.entries);
   const ids = useVisibleIds();
-  const viewer = useViewer();
-  return useMemo(
-    () => buildReferralIndex(people, entries, ids, viewer),
-    [people, entries, ids, viewer],
-  );
+  return useMemo(() => buildReferralIndex(people, ids), [people, ids]);
 }
 
-/** Who referred this person or list name (null: nobody the viewer can see). */
+/** Who referred this person/contact (null: nobody the viewer can see). */
 export function useReferrerOf(ref: Ref | null): ReferralContact | null {
   const index = useReferralIndex();
   const kind = ref?.kind;
@@ -79,7 +67,7 @@ export function useReferrerOf(ref: Ref | null): ReferralContact | null {
   return useMemo(() => (kind && id ? index.referrerOf({ kind, id }) : null), [index, kind, id]);
 }
 
-/** The people and names this contact referred, by name. */
+/** The people this contact referred, by name. */
 export function useReferrals(ref: Ref | null): ReferralContact[] {
   const index = useReferralIndex();
   const kind = ref?.kind;
@@ -87,11 +75,12 @@ export function useReferrals(ref: Ref | null): ReferralContact[] {
   return useMemo(() => (kind && id ? index.referralsOf({ kind, id }) : []), [index, kind, id]);
 }
 
-/** Cards in Referral source on both boards that the viewer sees. */
+/** Active non-archived cards in Referral source on both boards that the viewer sees. */
 function sourceCards(
   people: CrmPerson[],
   ids: Set<string>,
-  entries: ListEntry[],
+  viewer: Viewer,
+  privacy: UplinePrivacyMap,
   cards: PipelineCard[],
   customerCards: CustomerCard[],
 ): ReferralSourceCard[] {
@@ -100,33 +89,38 @@ function sourceCards(
   for (const c of cards) {
     if (c.column !== REFERRAL_SOURCE || !ids.has(c.personId)) continue;
     const p = byId.get(c.personId);
-    if (!p || p.bizClass !== "prospect" || !p.sponsorId) continue;
+    if (!p || !isContact(p) || isArchived(p)) continue;
+    if (!canSeeRecruitingFor(viewer, p, privacy, people)) continue;
+    const owner = contactOwnerId(p);
+    if (!owner) continue;
     out.push({
       board: "recruiting",
       cardId: p.id,
       ref: { kind: "person", id: p.id },
       name: p.name,
-      ownerId: p.sponsorId,
+      ownerId: owner,
       column: c.column,
       enteredAt: c.enteredAt,
       dropped: !!c.droppedAt,
       personIds: [p.id],
     });
   }
-  const entryById = new Map(entries.map((e) => [e.id, e]));
   for (const c of customerCards) {
-    if (c.column !== REFERRAL_SOURCE) continue;
-    const e = entryById.get(c.entryId);
-    if (!e) continue;
+    if (c.column !== REFERRAL_SOURCE || !ids.has(c.entryId)) continue;
+    const p = byId.get(c.entryId);
+    if (!p || !isContact(p) || isArchived(p)) continue;
+    if (!canSeeContactFor(viewer, p, privacy, people)) continue;
+    const owner = contactOwnerId(p);
+    if (!owner) continue;
     out.push({
       board: "customer",
-      cardId: e.id,
-      ref: { kind: "entry", id: e.id },
-      name: e.name,
-      ownerId: e.ownerId,
+      cardId: p.id,
+      ref: { kind: "person", id: p.id },
+      name: p.name,
+      ownerId: owner,
       column: c.column,
       enteredAt: c.enteredAt,
-      personIds: [e.customerId, e.prospectId].filter((x): x is string => !!x),
+      personIds: [p.id],
     });
   }
   return out;
@@ -135,11 +129,12 @@ function sourceCards(
 export interface ReferrerChoice extends ReferralContact {
   /** In a Referral source column now (listed first). */
   source: boolean;
-  /** Referral sources: their board ("Recruiting", "Customer list"); others: "Prospect", "IBO"… */
+  /** Referral sources: their board ("Recruiting", "Customer pipeline"); others: "Contact", "Prospect", "IBO"… */
   hint: string;
 }
 
 const STAGE_HINT: Record<string, string> = {
+  contact: "Contact",
   prospect: "Prospect",
   customer: "Customer",
   apprentice: "Apprentice",
@@ -147,56 +142,54 @@ const STAGE_HINT: Record<string, string> = {
 };
 
 /**
- * Who can be picked as "Referred by": the referral sources on both boards
- * first, then everyone else the viewer sees (not the viewer themselves).
+ * Who can be picked as "Referred by": active referral sources on both boards
+ * first, then every other active person the viewer sees (not the viewer themselves).
  */
 export function useReferrerChoices(): ReferrerChoice[] {
   const people = usePeopleStore((s) => s.people);
   const ids = useVisibleIds();
   const viewer = useViewer();
-  const allEntries = useCustomerPipelineStore((s) => s.entries);
+  const privacy = useUplinePrivacyMap();
   const customerCards = useCustomerPipelineStore((s) => s.cards);
   const cards = usePipelineStore((s) => s.cards);
   const index = useReferralIndex();
   return useMemo(() => {
     if (!viewer) return [];
-    const entries = visibleEntries(allEntries, people, viewer);
     const seen = new Set<string>();
     const out: ReferrerChoice[] = [];
-    const key = (c: ReferralContact) => `${c.ref.kind}:${c.ref.id}`;
-    for (const s of sourceCards(people, ids, entries, cards, customerCards)) {
+    for (const s of sourceCards(people, ids, viewer, privacy, cards, customerCards)) {
       const c = index.contact(s.ref);
-      if (!c || seen.has(key(c))) continue;
-      seen.add(key(c));
+      if (!c || seen.has(c.ref.id)) continue;
+      seen.add(c.ref.id);
       out.push({
         ...c,
         source: true,
-        hint: s.board === "customer" ? "Customer list" : "Recruiting",
+        hint: s.board === "customer" ? "Customer pipeline" : "Recruiting",
       });
     }
     out.sort((a, b) => a.name.localeCompare(b.name));
     const rest: ReferrerChoice[] = [];
     for (const p of people) {
-      if (!ids.has(p.id) || p.id === viewer.personId) continue;
+      if (!ids.has(p.id) || p.id === viewer.personId || isArchived(p)) continue;
       const c = index.contact({ kind: "person", id: p.id });
-      if (!c || seen.has(key(c))) continue;
-      seen.add(key(c));
+      if (!c || seen.has(c.ref.id)) continue;
+      seen.add(c.ref.id);
       rest.push({ ...c, source: false, hint: STAGE_HINT[effectiveBizClass(p)] ?? "" });
     }
     rest.sort((a, b) => a.name.localeCompare(b.name));
     return [...out, ...rest];
-  }, [people, ids, viewer, allEntries, customerCards, cards, index]);
+  }, [people, ids, viewer, privacy, customerCards, cards, index]);
 }
 
 /**
- * Home's "Ask … for names": the viewer's own referral sources (both boards)
- * with nobody referred after a week in the column; "Do not contact" left out.
+ * Home's "Ask … for names": the viewer's own active referral sources (both boards)
+ * with nobody referred after a week in the column; "Do not contact" & archived left out.
  */
 export function useReferralReminders(): ReferralReminder[] {
   const people = usePeopleStore((s) => s.people);
   const ids = useVisibleIds();
   const viewer = useViewer();
-  const allEntries = useCustomerPipelineStore((s) => s.entries);
+  const privacy = useUplinePrivacyMap();
   const customerCards = useCustomerPipelineStore((s) => s.cards);
   const cards = usePipelineStore((s) => s.cards);
   const index = useReferralIndex();
@@ -204,13 +197,12 @@ export function useReferralReminders(): ReferralReminder[] {
   const today = localDate();
   return useMemo(() => {
     if (!viewer || viewer.role === "candidate") return [];
-    const entries = visibleEntries(allEntries, people, viewer);
     return referralReminders(
-      sourceCards(people, ids, entries, cards, customerCards),
+      sourceCards(people, ids, viewer, privacy, cards, customerCards),
       viewer.personId,
       today,
       (ref) => index.count(ref),
       skip,
     );
-  }, [people, ids, viewer, allEntries, customerCards, cards, index, skip, today]);
+  }, [people, ids, viewer, privacy, customerCards, cards, index, skip, today]);
 }

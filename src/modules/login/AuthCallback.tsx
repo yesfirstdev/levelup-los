@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { getSupabase } from "@/lib/supabase";
 import { sessionFromLinkHash } from "@/modules/invites/emailLink";
-import { exchangeCode, takePendingInvite, updatePassword } from "./auth";
+import { exchangeCode, takePendingInvite, takePendingOAuth, updatePassword } from "./auth";
 import { needsPasswordSetup } from "./authEntry";
 import { friendlyAuthError } from "./authErrors";
 import { AuthHeading, AuthLayout, AuthLoading, FormError, StatusIcon } from "./AuthLayout";
@@ -50,7 +50,8 @@ type State = { kind: "working" } | { kind: "error"; message: string } | { kind: 
 /**
  * /auth/callback: where sign-in, sign-up and password-reset emails land.
  * Trades the link's code for a session, then continues to the invite being
- * accepted (if any), the "set a new password" form, or Home.
+ * accepted (if any), a pending OAuth authorization screen, the "set a new password"
+ * form, or Home.
  */
 export function AuthCallback({ search }: { search: CallbackSearch }) {
   const navigate = useNavigate();
@@ -101,8 +102,17 @@ export function AuthCallback({ search }: { search: CallbackSearch }) {
         return;
       }
       const invite = search.invite ?? takePendingInvite();
-      if (invite) navigate({ to: "/invite/$token", params: { token: invite }, replace: true });
-      else navigate({ to: "/", replace: true });
+      if (invite) {
+        navigate({ to: "/invite/$token", params: { token: invite }, replace: true });
+        return;
+      }
+      const pendingOAuth = takePendingOAuth();
+      if (pendingOAuth) {
+        const q = Object.fromEntries(new URLSearchParams(pendingOAuth).entries());
+        navigate({ to: "/oauth/authorize", search: q, replace: true });
+        return;
+      }
+      navigate({ to: "/", replace: true });
     })();
     return () => {
       cancelled = true;

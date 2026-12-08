@@ -81,6 +81,7 @@ describe("steps after Registered: the columns", () => {
   it("come after Registered, uplines' first, then the outcome columns", () => {
     expect(colsFor(["1", "2"]).map((c) => c.id)).toEqual([
       "not_contacted",
+      "revisit",
       "contact",
       "first_meeting",
       "first_plan",
@@ -89,6 +90,7 @@ describe("steps after Registered: the columns", () => {
       "s-act",
       "s-90",
       "s-call",
+      "not_now",
       "referral_source",
       "not_interested",
       "do_not_contact",
@@ -105,21 +107,25 @@ describe("steps after Registered: the columns", () => {
     );
     expect(none.map((c) => c.id)).toEqual([
       "not_contacted",
+      "revisit",
       "contact",
       "first_meeting",
       "first_plan",
       "s-info",
       "registered",
+      "not_now",
       "referral_source",
       "not_interested",
       "do_not_contact",
     ]);
     expect(colsFor(["1"], []).map((c) => c.id)).toEqual([
       "not_contacted",
+      "revisit",
       "contact",
       "first_meeting",
       "first_plan",
       "registered",
+      "not_now",
       "referral_source",
       "not_interested",
       "do_not_contact",

@@ -123,9 +123,17 @@ export async function deleteLibraryFile(path: string | null | undefined): Promis
   await tx("readwrite", (s) => s.delete(path.slice(4))).catch(() => undefined);
 }
 
+/** Drop in-memory signed URLs and uploaded blobs (called on sign-out / account switch). */
+export function clearLibraryFileCache(): void {
+  for (const p of [...urlCache.keys()]) forget(p);
+  localBlobs.clear();
+  generatedOrder.length = 0;
+  emit();
+}
+
 /** Wipe every stored file (when the demo data is re-seeded). */
 export async function clearLibraryFiles(): Promise<void> {
-  for (const p of [...urlCache.keys()]) forget(p);
+  clearLibraryFileCache();
   await tx("readwrite", (s) => s.clear()).catch(() => undefined);
 }
 
