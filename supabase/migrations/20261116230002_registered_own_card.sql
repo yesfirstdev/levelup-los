@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261113000100_registered_own_card.sql; existing hosted migrations remain unchanged.
 -- A registered person's own card: they can read it, not change it (follow-up to 20261112000100), and the agent
 -- connector's card documents name the step it is in.
 --
@@ -124,7 +125,7 @@ begin
     v_next := p_next_column;
     v_date := p_next_step_date;
     v_time := case when p_next_step_date is not null then p_next_step_time end;
-  elsif v_had_card and public.booking_kept('recruiting', v_owner, v_card.next_column, p_to) then
+  elsif v_had_card and app_private.booking_kept('recruiting', v_owner, v_card.next_column, p_to) then
     v_next := v_card.next_column;
     v_date := v_card.next_step_date;
     v_time := v_card.next_step_time;
@@ -161,7 +162,7 @@ begin
     update public.people
        set biz_class = 'apprentice',
            pipeline_stage = 'apprentice',
-           business_start_date = public.workspace_today(v_ws),
+           business_start_date = app_private.workspace_today(v_ws),
            stage_history = stage_history || jsonb_build_array(jsonb_build_object(
              'stage', 'apprentice',
              'at', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
@@ -230,7 +231,7 @@ begin
     select distinct x.board, coalesce(x.owner_id, p_caller) as owner from cards x
   ), cols as (
     select o.board, o.owner, bc.id, bc.label
-      from own o cross join lateral public.board_columns(o.board, o.owner) bc
+      from own o cross join lateral app_private.board_columns(o.board, o.owner) bc
   ), sn as (
     select s.pipeline, s.stage_key, s.name from public.effective_stage_names(true) s
   )

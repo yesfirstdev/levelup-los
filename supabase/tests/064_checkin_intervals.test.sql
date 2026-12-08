@@ -73,12 +73,12 @@ insert into public.workspaces (id, name, timezone) values
   ('ckw', 'Check-in Team',
    case when extract(hour from now() at time zone 'UTC') >= 10 then 'Pacific/Kiritimati' else 'Pacific/Pago_Pago' end);
 insert into public.people (id, workspace_id, name, biz_class, sponsor_id, owner_id, business_start_date) values
-  ('cl', 'ckw', 'Lena Leader',  'ibo',        null, null, public.workspace_today('ckw') - 900),
-  ('cm', 'ckw', 'Mia Mid',      'ibo',        'cl', null, public.workspace_today('ckw') - 700),
-  ('cn', 'ckw', 'Noah Nested',  'apprentice', 'cm', null, public.workspace_today('ckw') - 100),
-  ('co', 'ckw', 'Omar Outer',   'apprentice', 'cn', null, public.workspace_today('ckw') - 50),
-  ('cp', 'ckw', 'Pam Parallel', 'ibo',        'cl', null, public.workspace_today('ckw') - 600),
-  ('cx', 'ckw', 'Xavier Cross', 'ibo',        null, null, public.workspace_today('ckw') - 800),
+  ('cl', 'ckw', 'Lena Leader',  'ibo',        null, null, app_private.workspace_today('ckw') - 900),
+  ('cm', 'ckw', 'Mia Mid',      'ibo',        'cl', null, app_private.workspace_today('ckw') - 700),
+  ('cn', 'ckw', 'Noah Nested',  'apprentice', 'cm', null, app_private.workspace_today('ckw') - 100),
+  ('co', 'ckw', 'Omar Outer',   'apprentice', 'cn', null, app_private.workspace_today('ckw') - 50),
+  ('cp', 'ckw', 'Pam Parallel', 'ibo',        'cl', null, app_private.workspace_today('ckw') - 600),
+  ('cx', 'ckw', 'Xavier Cross', 'ibo',        null, null, app_private.workspace_today('ckw') - 800),
   ('cc', 'ckw', 'Cal Candidate', 'prospect',  'cl', null, null);
 insert into auth.users (instance_id, id, aud, role, email)
 select '00000000-0000-0000-0000-000000000000', pg_temp.login(n), 'authenticated', 'authenticated', 'checkin-' || n || '@checkin.test'

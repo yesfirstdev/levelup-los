@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261117000200_agent_phase_3b.sql; existing hosted migrations remain unchanged.
 -- Agent connector, part 3b (plan: docs/plans/agent-connector-2026-11-14.md):
 --
 -- New tools (each one `agent_*` SECURITY INVOKER function here, one entry in
@@ -46,7 +47,7 @@ begin
            'team_role', (select m.role from public.members m
                           where m.user_id = auth.uid() and m.person_id = c.person_id limit 1),
            'team', (select w.name from public.workspaces w where w.id = c.workspace_id),
-           'today', public.workspace_today(c.workspace_id),
+           'today', app_private.workspace_today(c.workspace_id),
            'access', c.access,
            'can', to_jsonb(case when c.access = 'write' then v_read || v_write else v_read end),
            'team_size', (select count(*)::int from agent_private.team(c.person_id)),
@@ -116,7 +117,7 @@ begin
            'band', bc.band,
            'kind', bc.kind) order by bc.ord), '[]'::jsonb)
     into v_cols
-    from public.board_columns('recruiting', v_owner) bc
+    from app_private.board_columns('recruiting', v_owner) bc
     left join sn on sn.stage_key = bc.id
    where bc.band <> 'registered';
 
@@ -404,7 +405,7 @@ declare
   v_out jsonb;
 begin
   select * into c from agent_private.ctx(true);
-  v_today := public.workspace_today(c.workspace_id);
+  v_today := app_private.workspace_today(c.workspace_id);
   v_date := coalesce(p_date, v_today);
 
   if v_pid is null or char_length(v_pid) > 100 then
@@ -482,7 +483,7 @@ declare
   v_out jsonb;
 begin
   select * into c from agent_private.ctx(false);
-  v_today := public.workspace_today(c.workspace_id);
+  v_today := app_private.workspace_today(c.workspace_id);
 
   if v_pid is not null then
     if char_length(v_pid) > 100 then

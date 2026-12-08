@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261120000200_rls_and_index_perf.sql; existing hosted migrations remain unchanged.
 -- Phase 3 database performance hardening:
 --   1. Index every unindexed foreign key in public (workspace_id RLS filters
 --      and cascading delete/set-null FKs).
@@ -118,26 +119,26 @@ drop policy "organizer sets overrides" on public.cost_overrides;
 create policy "organizer inserts overrides" on public.cost_overrides
   for insert to authenticated
   with check (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and public.cost_workspace(cost_id) = (select public.current_workspace_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
+    and not app_private.has_paid(cost_id, person_id)
   );
 
 create policy "organizer updates overrides" on public.cost_overrides
   for update to authenticated
   using (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and not app_private.has_paid(cost_id, person_id)
   )
   with check (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and public.cost_workspace(cost_id) = (select public.current_workspace_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
+    and not app_private.has_paid(cost_id, person_id)
   );
 
 create policy "organizer deletes overrides" on public.cost_overrides
   for delete to authenticated
   using (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and not app_private.has_paid(cost_id, person_id)
   );

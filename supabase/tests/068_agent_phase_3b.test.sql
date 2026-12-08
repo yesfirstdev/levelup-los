@@ -63,10 +63,10 @@ insert into public.workspaces (id, name, timezone) values
    case when extract(hour from now() at time zone 'UTC') >= 10 then 'Pacific/Kiritimati' else 'Pacific/Pago_Pago' end);
 
 insert into public.people (id, workspace_id, name, biz_class, sponsor_id, owner_id, business_start_date, phone, email, location, notes, ibo_number, ltd_number) values
-  ('p3l',  'p3b', 'Lena Leader',     'ibo',        null,  null,  public.workspace_today('p3b') - 900, '555-0001', 'lena@p3b.test', 'Austin, TX', null, 'IBO-3B-SECRET-L', 'LTD-3B-SECRET-L'),
-  ('p3a',  'p3b', 'Alex Apprentice', 'apprentice', 'p3l', null,  public.workspace_today('p3b') - 100, '555-0002', 'alex@p3b.test', 'Dallas, TX', null, 'IBO-3B-SECRET-A', 'LTD-3B-SECRET-A'),
-  ('p3b1', 'p3b', 'Bea Ibo',         'ibo',        'p3a', null,  public.workspace_today('p3b') - 700, '555-0003', null,            null,         null, 'IBO-3B-SECRET-B', null),
-  ('p3x',  'p3b', 'Xavier Outsider', 'ibo',        null,  null,  public.workspace_today('p3b') - 800, '555-0004', null,            null,         null, 'IBO-3B-SECRET-X', null),
+  ('p3l',  'p3b', 'Lena Leader',     'ibo',        null,  null,  app_private.workspace_today('p3b') - 900, '555-0001', 'lena@p3b.test', 'Austin, TX', null, 'IBO-3B-SECRET-L', 'LTD-3B-SECRET-L'),
+  ('p3a',  'p3b', 'Alex Apprentice', 'apprentice', 'p3l', null,  app_private.workspace_today('p3b') - 100, '555-0002', 'alex@p3b.test', 'Dallas, TX', null, 'IBO-3B-SECRET-A', 'LTD-3B-SECRET-A'),
+  ('p3b1', 'p3b', 'Bea Ibo',         'ibo',        'p3a', null,  app_private.workspace_today('p3b') - 700, '555-0003', null,            null,         null, 'IBO-3B-SECRET-B', null),
+  ('p3x',  'p3b', 'Xavier Outsider', 'ibo',        null,  null,  app_private.workspace_today('p3b') - 800, '555-0004', null,            null,         null, 'IBO-3B-SECRET-X', null),
   ('p3p1', 'p3b', 'Pat Prospect',    'prospect',   'p3a', null,  null, '555-0101', null, null, null, null, null),
   ('p3p2', 'p3b', 'Pia Dropped',     'prospect',   'p3a', null,  null, null, null, null, null, null, null),
   ('p3p3', 'p3b', 'Pax Outside',     'prospect',   'p3x', null,  null, null, null, null, null, null, null),
@@ -271,10 +271,10 @@ select ok(public.agent_list_check_ins() ->> 'note' like '%log_check_in%', 'empty
 select pg_temp.as_connector(2, 2); -- Alex write
 -- Log check-in with prospect (default date = workspace_today), team member (past date), and own customer
 select is(pg_temp.keep('log_check_in', public.agent_log_check_in('p3p1', 'Quick text before coffee')) ->> 'date',
-  public.workspace_today('p3b')::text, 'log_check_in defaults date to workspace_today');
-select is((public.agent_log_check_in('p3b1', 'Weekly sync', public.workspace_today('p3b') - 5) -> 'person' ->> 'full_name'),
+  app_private.workspace_today('p3b')::text, 'log_check_in defaults date to workspace_today');
+select is((public.agent_log_check_in('p3b1', 'Weekly sync', app_private.workspace_today('p3b') - 5) -> 'person' ->> 'full_name'),
   'Bea Ibo', 'logs check-in with downline team member on a past date');
-select is((public.agent_log_check_in('p3c1', 'Order follow-up', public.workspace_today('p3b') - 45) ->> 'source'),
+select is((public.agent_log_check_in('p3c1', 'Order follow-up', app_private.workspace_today('p3b') - 45) ->> 'source'),
   'manual', 'logs manual check-in with own customer 45 days ago');
 select is(pg_temp.q($$select count(*)::text from public.contacts where workspace_id = 'p3b' and by_id = 'p3a' and source = 'manual'$$),
   '3', 'all three stored in public.contacts with by_id = caller and source = manual');
@@ -284,7 +284,7 @@ select is(pg_temp.q($$select new_values ->> 'name' from public.agent_audit where
 -- Refusals on log_check_in
 select is(public.agent_log_check_in('p3a', 'self') ->> 'error', 'You cannot log a check-in with yourself. Nothing was logged.',
   'refuses logging a check-in with yourself');
-select ok(public.agent_log_check_in('p3p1', 'future', public.workspace_today('p3b') + 1) ->> 'error' like '%future%',
+select ok(public.agent_log_check_in('p3p1', 'future', app_private.workspace_today('p3b') + 1) ->> 'error' like '%future%',
   'refuses future date against team''s today');
 select ok(public.agent_log_check_in('p3p1', 'ancient', date '1999-12-31') ->> 'error' like '%2000-01-01%',
   'refuses date before 2000-01-01');
@@ -300,8 +300,8 @@ select is(public.agent_log_check_in('no-such', 'nope') ->> 'error', 'No such per
 -- list_check_ins: default 30-day window excludes the 45-day-old check-in
 select is((pg_temp.keep('list_check_ins', public.agent_list_check_ins()) ->> 'total')::int, 2,
   'default 30-day window returns the 2 recent check-ins (not the 45-day-old one)');
-select is(public.agent_list_check_ins() ->> 'from', (public.workspace_today('p3b') - 29)::text, 'from defaults to today - 29');
-select is(public.agent_list_check_ins() ->> 'until', public.workspace_today('p3b')::text, 'until defaults to workspace_today');
+select is(public.agent_list_check_ins() ->> 'from', (app_private.workspace_today('p3b') - 29)::text, 'from defaults to today - 29');
+select is(public.agent_list_check_ins() ->> 'until', app_private.workspace_today('p3b')::text, 'until defaults to workspace_today');
 select is((public.agent_list_check_ins() -> 'check_ins' -> 0 -> 'person' ->> 'id'), 'p3p1', 'ordered newest first');
 select is((public.agent_list_check_ins() -> 'check_ins' -> 0 -> 'by' ->> 'full_name'), 'Alex Apprentice', 'includes by person');
 select is((public.agent_list_check_ins() -> 'check_ins' -> 1 -> 'person' ->> 'id'), 'p3b1', 'second row is 5 days ago');
@@ -313,11 +313,11 @@ select is(public.agent_list_check_ins('p3c1') ? 'from', false, 'no from when unw
 select is((public.agent_list_check_ins('p3c1') -> 'check_ins' -> 0 ->> 'note'), 'Order follow-up', 'returns the note');
 
 -- Date range validation and pagination
-select is((public.agent_list_check_ins(null, public.workspace_today('p3b') - 60, public.workspace_today('p3b')) ->> 'total')::int, 3,
+select is((public.agent_list_check_ins(null, app_private.workspace_today('p3b') - 60, app_private.workspace_today('p3b')) ->> 'total')::int, 3,
   '60-day window includes all 3 check-ins');
-select is((public.agent_list_check_ins(null, public.workspace_today('p3b') - 60, public.workspace_today('p3b'), 1, 1) -> 'check_ins' -> 0 -> 'person' ->> 'id'),
+select is((public.agent_list_check_ins(null, app_private.workspace_today('p3b') - 60, app_private.workspace_today('p3b'), 1, 1) -> 'check_ins' -> 0 -> 'person' ->> 'id'),
   'p3b1', 'limit 1 offset 1 pages through newest-first order');
-select ok(public.agent_list_check_ins(null, public.workspace_today('p3b') - 60, public.workspace_today('p3b'), 5, 10) ->> 'note' like '%offset is past%',
+select ok(public.agent_list_check_ins(null, app_private.workspace_today('p3b') - 60, app_private.workspace_today('p3b'), 5, 10) ->> 'note' like '%offset is past%',
   'offset past end returns a note');
 select is(public.agent_list_check_ins(null, date '2026-11-10', date '2026-11-01') ->> 'error', 'until must not be before from.',
   'refuses until before from');
@@ -328,7 +328,7 @@ select is(public.agent_list_check_ins('p3x') ->> 'error', 'No such person among 
 
 -- Leader sees downline's check-ins (Pat and Bea), never Alex's private customer Cora
 select pg_temp.as_connector(1, 1);
-select is((public.agent_list_check_ins(null, public.workspace_today('p3b') - 60, public.workspace_today('p3b')) ->> 'total')::int, 2,
+select is((public.agent_list_check_ins(null, app_private.workspace_today('p3b') - 60, app_private.workspace_today('p3b')) ->> 'total')::int, 2,
   'leader sees downline check-ins (prospect + team) but never Alex''s private customer check-in');
 select is(public.agent_list_check_ins('p3c1') ->> 'error', 'No such person among the people you can see.',
   'leader cannot list check-ins of Alex''s customer');
@@ -342,7 +342,7 @@ select is((select x -> 'by' ->> 'full_name' from jsonb_array_elements(public.age
 
 -- Xavier sees none of Lena/Alex's check-ins
 select pg_temp.as_connector(4, 4);
-select is((public.agent_list_check_ins(null, public.workspace_today('p3b') - 60, public.workspace_today('p3b')) ->> 'total')::int, 0,
+select is((public.agent_list_check_ins(null, app_private.workspace_today('p3b') - 60, app_private.workspace_today('p3b')) ->> 'total')::int, 0,
   'outsider sees zero check-ins from another line');
 
 -- ---------------------------------------------------------------------------

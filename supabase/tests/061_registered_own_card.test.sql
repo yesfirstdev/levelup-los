@@ -74,12 +74,12 @@ insert into public.workspaces (id, name, timezone) values
   ('rcw', 'Own Card Team',
    case when extract(hour from now() at time zone 'UTC') >= 10 then 'Pacific/Kiritimati' else 'Pacific/Pago_Pago' end);
 insert into public.people (id, workspace_id, name, biz_class, sponsor_id, owner_id, business_start_date) values
-  ('ol', 'rcw', 'Olive Leader',   'ibo',        null, null, public.workspace_today('rcw') - 900),
-  ('om', 'rcw', 'Max Mid',        'ibo',        'ol', null, public.workspace_today('rcw') - 700),
-  ('ob', 'rcw', 'Bo Registered',  'apprentice', 'om', null, public.workspace_today('rcw')),
-  ('oe', 'rcw', 'Eve Registered', 'apprentice', 'om', null, public.workspace_today('rcw')),
-  ('od', 'rcw', 'Dee Deputy',     'apprentice', 'ol', null, public.workspace_today('rcw') - 80),
-  ('ox', 'rcw', 'Xavier Outside', 'ibo',        null, null, public.workspace_today('rcw') - 800),
+  ('ol', 'rcw', 'Olive Leader',   'ibo',        null, null, app_private.workspace_today('rcw') - 900),
+  ('om', 'rcw', 'Max Mid',        'ibo',        'ol', null, app_private.workspace_today('rcw') - 700),
+  ('ob', 'rcw', 'Bo Registered',  'apprentice', 'om', null, app_private.workspace_today('rcw')),
+  ('oe', 'rcw', 'Eve Registered', 'apprentice', 'om', null, app_private.workspace_today('rcw')),
+  ('od', 'rcw', 'Dee Deputy',     'apprentice', 'ol', null, app_private.workspace_today('rcw') - 80),
+  ('ox', 'rcw', 'Xavier Outside', 'ibo',        null, null, app_private.workspace_today('rcw') - 800),
   ('oc', 'rcw', 'Cal Candidate',  'prospect',   'ol', null, null);
 insert into auth.users (instance_id, id, aud, role, email)
 select '00000000-0000-0000-0000-000000000000', pg_temp.login(n), 'authenticated', 'authenticated', 'own-card-' || n || '@card.test'

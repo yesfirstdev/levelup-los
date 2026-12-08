@@ -67,10 +67,10 @@ insert into public.workspaces (id, name, timezone) values (
 );
 
 insert into public.people (id, workspace_id, name, biz_class, sponsor_id, owner_id, business_start_date, phone, email, ibo_number, ltd_number, list_tier, rating, how_known) values
-  ('l74',  'w74', 'Lena Leader',     'ibo',        null,  null,  public.workspace_today('w74') - 900, '555-7401', 'lena74@test',  'IBO-74-L', 'LTD-74-L', null, null, null),
-  ('a74',  'w74', 'Alex Apprentice', 'apprentice', 'l74', null,  public.workspace_today('w74') - 100, '555-7402', 'alex74@test',  'IBO-74-A', 'LTD-74-A', null, null, null),
-  ('b74',  'w74', 'Bea IBO',         'ibo',        'a74', null,  public.workspace_today('w74') - 500, '555-7403', 'bea74@test',   'IBO-74-B', 'LTD-74-B', null, null, null),
-  ('x74',  'w74', 'Xavier Outsider', 'ibo',        null,  null,  public.workspace_today('w74') - 800, '555-7404', 'xav74@test',   'IBO-74-X', 'LTD-74-X', null, null, null),
+  ('l74',  'w74', 'Lena Leader',     'ibo',        null,  null,  app_private.workspace_today('w74') - 900, '555-7401', 'lena74@test',  'IBO-74-L', 'LTD-74-L', null, null, null),
+  ('a74',  'w74', 'Alex Apprentice', 'apprentice', 'l74', null,  app_private.workspace_today('w74') - 100, '555-7402', 'alex74@test',  'IBO-74-A', 'LTD-74-A', null, null, null),
+  ('b74',  'w74', 'Bea IBO',         'ibo',        'a74', null,  app_private.workspace_today('w74') - 500, '555-7403', 'bea74@test',   'IBO-74-B', 'LTD-74-B', null, null, null),
+  ('x74',  'w74', 'Xavier Outsider', 'ibo',        null,  null,  app_private.workspace_today('w74') - 800, '555-7404', 'xav74@test',   'IBO-74-X', 'LTD-74-X', null, null, null),
   ('d74',  'w74', 'Dana Candidate',  'prospect',   'l74', 'l74', null,                                '555-7405', null,           null,       null,       'A',  'warm', 'Neighbor'),
   ('c74',  'w74', 'Chris Contact',   'contact',    'a74', 'a74', null,                                '555-7406', null,           null,       null,       'B',  'cold', 'Work'),
   ('p74',  'w74', 'Pat Prospect',    'prospect',   'a74', 'a74', null,                                '555-7407', 'pat74@test',   null,       null,       'A',  'hot',  'Gym'),
@@ -106,17 +106,17 @@ insert into public.event_categories (id, workspace_id, name, icon, tone, allows_
   ('cat74', 'w74', 'Team74 Workshop', 'calendar', 'neutral', true, false, false, true, true, 99);
 
 insert into public.events (id, workspace_id, name, category_id, date, format, created_by) values
-  ('ev74_a', 'w74', 'Alex Event', 'cat74', public.workspace_today('w74') + 5, 'in_person', 'a74'),
-  ('ev74_l', 'w74', 'Lena Event', 'cat74', public.workspace_today('w74') + 6, 'virtual',   'l74');
+  ('ev74_a', 'w74', 'Alex Event', 'cat74', app_private.workspace_today('w74') + 5, 'in_person', 'a74'),
+  ('ev74_l', 'w74', 'Lena Event', 'cat74', app_private.workspace_today('w74') + 6, 'virtual',   'l74');
 
 insert into public.learning (id, workspace_id, person_id, kind, title, amount, unit, date) values
-  ('lrn74_a', 'w74', 'a74', 'pages', 'Alex Book', 15, 'pages', public.workspace_today('w74')),
-  ('lrn74_l', 'w74', 'l74', 'pages', 'Lena Book', 20, 'pages', public.workspace_today('w74'));
+  ('lrn74_a', 'w74', 'a74', 'pages', 'Alex Book', 15, 'pages', app_private.workspace_today('w74')),
+  ('lrn74_l', 'w74', 'l74', 'pages', 'Lena Book', 20, 'pages', app_private.workspace_today('w74'));
 
 insert into public.contacts (id, workspace_id, person_id, by_id, date, note, source) values
-  ('ci74_m',  'w74', 'p74', 'a74', public.workspace_today('w74'), 'Manual call', 'manual'),
-  ('ci74_ev', 'w74', 'p74', 'a74', public.workspace_today('w74'), 'Event note',  'event'),
-  ('ci74_mg', 'w74', 'p74', 'a74', public.workspace_today('w74'), 'Msg note',    'message');
+  ('ci74_m',  'w74', 'p74', 'a74', app_private.workspace_today('w74'), 'Manual call', 'manual'),
+  ('ci74_ev', 'w74', 'p74', 'a74', app_private.workspace_today('w74'), 'Event note',  'event'),
+  ('ci74_mg', 'w74', 'p74', 'a74', app_private.workspace_today('w74'), 'Msg note',    'message');
 
 insert into public.card_tasks (id, workspace_id, person_id, title, assignee_id, created_by) values
   ('tsk74_a', 'w74', 'p74', 'Call Pat', 'a74', 'a74'),
@@ -127,7 +127,7 @@ insert into public.card_notes (id, workspace_id, person_id, author_id, body) val
   ('nte74_l', 'w74', 'p74', 'l74', 'Lena wrote this');
 
 insert into public.sales (id, workspace_id, customer_id, person_id, product, amount, pv, date) values
-  ('sal74_u', 'w74', 'u74', 'a74', 'Initial Pack', 90, 30, public.workspace_today('w74'));
+  ('sal74_u', 'w74', 'u74', 'a74', 'Initial Pack', 90, 30, app_private.workspace_today('w74'));
 
 select pg_temp.pretend_connector_session();
 
@@ -321,7 +321,7 @@ select is((public.agent_delete_sale('sal74_u') ->> 'deleted')::boolean, true, 'A
 select ok(public.agent_log_sale('cx74', 'Cross', 10, 5) ->> 'error' is not null, 'A2: cross-line customer sale refused');
 
 -- Events CRUD (organizer vs non-organizer/leader)
-select ok((public.agent_create_event('Alex Meetup', public.workspace_today('w74') + 10, null, 'Room 1', 'cat74', 'in_person') ->> 'id') is not null,
+select ok((public.agent_create_event('Alex Meetup', app_private.workspace_today('w74') + 10, null, 'Room 1', 'cat74', 'in_person') ->> 'id') is not null,
   'A2: create_event creates event');
 select is((public.agent_update_event('ev74_a', '{"notes": "Bring notebook"}'::jsonb) ->> 'notes'), 'Bring notebook',
   'A2: organizer updates own event');
@@ -335,14 +335,14 @@ select is((public.agent_delete_event('ev74_a') ->> 'deleted')::boolean, true, 'A
 
 -- Dual-board customer move + revisit + 1h undo, and recruiting undo safety floor
 select ok(jsonb_array_length(public.agent_list_customer_columns() -> 'columns') >= 4, 'A2: list_customer_columns returns columns');
-select is((public.agent_move_customer_card('u74', 'not_now', public.workspace_today('w74') + 14, 'Follow up') -> 'column' ->> 'id'), 'not_now',
+select is((public.agent_move_customer_card('u74', 'not_now', app_private.workspace_today('w74') + 14, 'Follow up') -> 'column' ->> 'id'), 'not_now',
   'A2: move_customer_card moves to outcome column with revisit');
 select is((select public.agent_undo_customer_move(
   pg_temp.q($$select id from public.customer_moves where entry_id = 'u74' order by moved_at desc limit 1$$)) ->> 'undone')::boolean, true,
   'A3: undo_customer_move reverts recent move');
 
 -- Recruiting move undo refuses >1h old & never demotes registered member
-select is((public.agent_move_pipeline_card('p74', 'not_now', public.workspace_today('w74') + 7, 'Wait') -> 'column' ->> 'id'), 'not_now',
+select is((public.agent_move_pipeline_card('p74', 'not_now', app_private.workspace_today('w74') + 7, 'Wait') -> 'column' ->> 'id'), 'not_now',
   'A2: move_pipeline_card moves with revisit fields');
 select pg_temp.as_postgres();
 update public.pipeline_moves set moved_at = now() - interval '61 minutes' where person_id = 'p74';

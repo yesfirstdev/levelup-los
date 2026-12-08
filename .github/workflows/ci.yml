@@ -45,8 +45,8 @@ jobs:
       - run: npm ci
       # Needs the database, auth, REST, realtime and storage services. The
       # rest (studio, image proxy, mail catcher, edge functions, logs) is skipped.
-      - name: Start local Supabase
-        run: npx supabase start -x studio,imgproxy,mailpit,edge-runtime,logflare,vector
+      - name: Rehearse hosted-baseline upgrade on local Supabase
+        run: bash scripts/db/test-fork-upgrade.sh
       # Regenerates supabase/seed.sql (dates are relative to today), then
       # applies every migration and the seed.
       - name: Reset and seed the database

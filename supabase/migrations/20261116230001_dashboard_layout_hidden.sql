@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261111000100_dashboard_layout_hidden.sql; existing hosted migrations remain unchanged.
 -- Home's card layout: people can hide cards (client: src/data/homeLayout.ts).
 --
 -- Home's edit mode lets each person hide the cards they don't want and bring

@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261116000100_move_event_occurrences.sql; existing hosted migrations remain unchanged.
 -- Moving an occurrence of a repeating event on the calendar (client: src/data/recurrence/move.ts,
 -- the drag in src/modules/events).
 --

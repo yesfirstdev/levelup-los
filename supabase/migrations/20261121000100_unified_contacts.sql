@@ -1,3 +1,31 @@
+-- Fork port of upstream 20261121000100_unified_contacts.sql; existing hosted migrations remain unchanged.
+-- Fork precondition: this rollout cannot silently collapse legacy contacts.
+-- Hold locks for the entire migration transaction; be conservative if anything
+-- was added after the preflight and preserve all rows by aborting.
+set local lock_timeout = '5s';
+lock table public.list_entries, public.people, public.customer_cards,
+  public.card_tasks, public.card_notes, public.customer_moves,
+  public.pipeline_step_cancellations in access exclusive mode;
+do $levelup_contact_guard$
+begin
+  if exists (select 1 from public.list_entries)
+     or exists (select 1 from public.people where referred_by_entry is not null)
+     or exists (select 1 from public.customer_cards)
+     or exists (select 1 from public.card_tasks where entry_id is not null)
+     or exists (select 1 from public.card_notes where entry_id is not null)
+     or exists (
+       select 1 from public.customer_moves m
+       where not exists (select 1 from public.people p where p.id = m.entry_id and p.workspace_id = m.workspace_id)
+     )
+     or exists (
+       select 1 from public.pipeline_step_cancellations c where c.board = 'customer'
+       and not exists (select 1 from public.people p where p.id = c.card_id and p.workspace_id = c.workspace_id)
+     ) then
+    raise exception 'LEVELUP_LEGACY_CONTACTS_PRESENT: no rows changed; reconcile legacy contacts and their records before retrying';
+  end if;
+end
+$levelup_contact_guard$;
+
 -- Unified Contacts, Two-Tier People, Revisit Timers, Customer Conversions & Upline Privacy
 --
 --   1. Unify Contacts on public.people (retiring public.list_entries):
@@ -5,9 +33,8 @@
 --      - Tier 2 (Contacts):    biz_class in ('contact', 'prospect', 'customer')
 --      - New columns on people: list_tier ('A'|'B'|'C'), rating ('hot'|'warm'|'cold'),
 --        how_known, added_by.
---      - Migrate all existing list_entries rows into public.people (merging duplicates
---        linked via customer_id/prospect_id) and repoint customer_cards, customer_moves,
---        card_tasks, card_notes, and referrals directly to public.people(id).
+--      - This fork requires an empty legacy contact model; repoint customer data
+--        relationships without deleting contact/card/payment payloads.
 --   2. Add 'not_now' outcome + revisit_at / revisit_note on both pipeline_cards and
 --      customer_cards so parked contacts automatically surface in "Ready to revisit"
 --      when revisit_at <= today; add personal customer_meeting_goal on pipeline_team_settings.
@@ -128,7 +155,7 @@ create function public.visible_team_ids() returns setof text
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
     from public.members m
     where m.user_id = auth.uid()
     order by m.joined_at, m.workspace_id
@@ -164,7 +191,7 @@ create function public.contact_team_owner(p_person_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -277,7 +304,7 @@ create function public.board_card_access(
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -383,7 +410,7 @@ create function public.board_move_visible(p_kind text, p_id text) returns boolea
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -580,7 +607,7 @@ create function public.can_edit_contact(
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -734,305 +761,28 @@ as $$
 $$;
 
 -- ---------------------------------------------------------------------------
--- 4. Migrate existing list_entries into public.people and drop list_entries
+-- 4. Repoint legacy foreign keys after asserting all legacy records are empty.
+-- The upstream duplicate-collapse and orphan-deletion code is deliberately not
+-- part of this fork's rollout: resolving those would require an explicit,
+-- separately tested record-preservation plan.
 -- ---------------------------------------------------------------------------
 
-do $$
-declare
-  rec record;
-  v_target text;
-begin
-  create temp table _le_map (
-    entry_id text primary key,
-    person_id text not null
-  ) on commit drop;
+alter table public.customer_cards drop constraint if exists customer_cards_entry_id_fkey;
+alter table public.card_tasks drop constraint if exists card_tasks_entry_id_fkey;
+alter table public.card_notes drop constraint if exists card_notes_entry_id_fkey;
+alter table public.people drop constraint if exists people_referred_by_entry_fkey;
+alter table public.people drop constraint if exists people_referred_by_one;
 
-  for rec in select * from public.list_entries order by created_at, id loop
-    if rec.prospect_id is not null
-       and rec.customer_id is not null
-       and rec.prospect_id <> rec.customer_id
-       and exists (select 1 from public.people where id = rec.prospect_id) then
-      -- Merge duplicate customer row into the prospect/team row without losing data or violating people_team_no_owner.
-      v_target := rec.prospect_id;
+alter table public.customer_cards
+  add constraint customer_cards_entry_id_fkey
+  foreign key (entry_id) references public.people (id) on delete cascade;
+alter table public.card_tasks
+  add constraint card_tasks_entry_id_fkey
+  foreign key (entry_id) references public.people (id) on delete cascade;
+alter table public.card_notes
+  add constraint card_notes_entry_id_fkey
+  foreign key (entry_id) references public.people (id) on delete cascade;
 
-      if exists (select 1 from public.people where id = rec.customer_id) then
-        update public.people p
-           set owner_id = case
-                 when p.biz_class in ('contact', 'prospect', 'customer')
-                   then coalesce(p.owner_id, c.owner_id, rec.owner_id)
-                 else null
-               end,
-               sponsor_id = coalesce(
-                 p.sponsor_id,
-                 case when rec.owner_id <> p.id then rec.owner_id end
-               ),
-               how_known = coalesce(p.how_known, rec.how_known),
-               rating = coalesce(p.rating, rec.rating),
-               added_by = coalesce(p.added_by, rec.added_by),
-               ditto_since = coalesce(p.ditto_since, c.ditto_since),
-               monthly_volume = coalesce(p.monthly_volume, c.monthly_volume),
-               phone = coalesce(p.phone, c.phone, rec.phone),
-               email = coalesce(p.email, c.email, rec.email),
-               location = coalesce(p.location, c.location),
-               joined_date = coalesce(p.joined_date, c.joined_date),
-               tags = coalesce(
-                 (select array_agg(distinct t)
-                    from unnest(coalesce(p.tags, '{}'::text[]) || coalesce(c.tags, '{}'::text[])) as t),
-                 '{}'::text[]
-               ),
-               notes = (
-                 select string_agg(part, E'\n')
-                   from (
-                     select distinct on (btrim(part)) part, ord
-                       from (values (1, p.notes), (2, c.notes), (3, rec.notes)) as v(ord, part)
-                      where part is not null and btrim(part) <> ''
-                      order by btrim(part), ord
-                   ) dedup
-               )
-          from public.people c
-         where p.id = v_target and c.id = rec.customer_id;
-
-        -- Repoint every child table referencing rec.customer_id before deleting it.
-        update public.sales set customer_id = v_target where customer_id = rec.customer_id;
-        update public.contacts set person_id = v_target where person_id = rec.customer_id;
-
-        delete from public.attendances a
-         where a.person_id = rec.customer_id
-           and exists (
-             select 1 from public.attendances a2
-              where a2.event_id = a.event_id and a2.person_id = v_target
-           );
-        update public.attendances set person_id = v_target where person_id = rec.customer_id;
-        update public.attendances set helper_id = v_target where helper_id = rec.customer_id;
-
-        delete from public.logistics l
-         where l.person_id = rec.customer_id
-           and exists (
-             select 1 from public.logistics l2
-              where l2.event_id = l.event_id and l2.person_id = v_target
-           );
-        update public.logistics set person_id = v_target where person_id = rec.customer_id;
-
-        update public.missed_event_notes set person_id = v_target where person_id = rec.customer_id;
-
-        delete from public.shared_cost_members m
-         where m.person_id = rec.customer_id
-           and exists (
-             select 1 from public.shared_cost_members m2
-              where m2.cost_id = m.cost_id and m2.person_id = v_target
-           );
-        update public.shared_cost_members set person_id = v_target where person_id = rec.customer_id;
-
-        delete from public.cost_overrides o
-         where o.person_id = rec.customer_id
-           and exists (
-             select 1 from public.cost_overrides o2
-              where o2.cost_id = o.cost_id and o2.person_id = v_target
-           );
-        update public.cost_overrides set person_id = v_target where person_id = rec.customer_id;
-
-        delete from public.payments py
-         where py.person_id = rec.customer_id
-           and exists (
-             select 1 from public.payments py2
-              where py2.cost_id = py.cost_id and py2.person_id = v_target
-           );
-        update public.payments set person_id = v_target where person_id = rec.customer_id;
-
-        update public.people set referred_by = v_target
-         where referred_by = rec.customer_id and id <> v_target;
-        update public.list_entries set referred_by = v_target
-         where referred_by = rec.customer_id;
-        update public.list_entries set customer_id = v_target
-         where customer_id = rec.customer_id and id <> rec.id;
-
-        update public.activity set related_person_id = v_target where related_person_id = rec.customer_id;
-        update public.activity set entity_id = v_target
-         where entity_id = rec.customer_id and entity_type = 'person';
-        update public.card_tasks set person_id = v_target where person_id = rec.customer_id;
-        update public.card_notes set person_id = v_target where person_id = rec.customer_id;
-        update public.customer_moves set created_customer_id = v_target where created_customer_id = rec.customer_id;
-        update public.invites set person_id = v_target where person_id = rec.customer_id;
-
-        delete from public.people where id = rec.customer_id;
-        -- Remove the synthetic 'Removed <name>' row inserted by people_before_delete during this merge.
-        delete from public.activity
-         where entity_id = rec.customer_id
-           and kind = 'deleted'
-           and actor_name = 'System'
-           and "timestamp" >= now() - interval '5 seconds';
-      else
-        update public.people p
-           set owner_id = case
-                 when p.biz_class in ('contact', 'prospect', 'customer')
-                   then coalesce(p.owner_id, rec.owner_id)
-                 else null
-               end,
-               sponsor_id = coalesce(
-                 p.sponsor_id,
-                 case when rec.owner_id <> p.id then rec.owner_id end
-               ),
-               how_known = coalesce(p.how_known, rec.how_known),
-               rating = coalesce(p.rating, rec.rating),
-               added_by = coalesce(p.added_by, rec.added_by),
-               phone = coalesce(p.phone, rec.phone),
-               email = coalesce(p.email, rec.email),
-               notes = coalesce(p.notes, rec.notes)
-         where p.id = v_target;
-      end if;
-    elsif rec.prospect_id is not null and exists (select 1 from public.people where id = rec.prospect_id) then
-      v_target := rec.prospect_id;
-      update public.people p
-         set owner_id = case
-               when p.biz_class in ('contact', 'prospect', 'customer')
-                 then coalesce(p.owner_id, rec.owner_id)
-               else null
-             end,
-             sponsor_id = coalesce(
-               p.sponsor_id,
-               case when rec.owner_id <> p.id then rec.owner_id end
-             ),
-             how_known = coalesce(p.how_known, rec.how_known),
-             rating = coalesce(p.rating, rec.rating),
-             added_by = coalesce(p.added_by, rec.added_by),
-             phone = coalesce(p.phone, rec.phone),
-             email = coalesce(p.email, rec.email),
-             notes = coalesce(p.notes, rec.notes)
-       where p.id = v_target;
-    elsif rec.customer_id is not null and exists (select 1 from public.people where id = rec.customer_id) then
-      v_target := rec.customer_id;
-      update public.people p
-         set owner_id = case
-               when p.biz_class in ('contact', 'prospect', 'customer')
-                 then coalesce(p.owner_id, rec.owner_id)
-               else null
-             end,
-             sponsor_id = coalesce(
-               p.sponsor_id,
-               case when rec.owner_id <> p.id then rec.owner_id end
-             ),
-             how_known = coalesce(p.how_known, rec.how_known),
-             rating = coalesce(p.rating, rec.rating),
-             added_by = coalesce(p.added_by, rec.added_by),
-             phone = coalesce(p.phone, rec.phone),
-             email = coalesce(p.email, rec.email),
-             notes = coalesce(p.notes, rec.notes)
-       where p.id = v_target;
-    else
-      v_target := rec.id;
-      insert into public.people (
-        id, workspace_id, name, phone, email, notes, biz_class,
-        owner_id, sponsor_id, how_known, rating, added_by, joined_date, created_at
-      )
-      values (
-        rec.id, rec.workspace_id, rec.name, rec.phone, rec.email, rec.notes, 'contact',
-        rec.owner_id, rec.owner_id, rec.how_known, rec.rating, rec.added_by, rec.created_at::date, rec.created_at
-      )
-      on conflict (id) do nothing;
-    end if;
-
-    insert into _le_map (entry_id, person_id) values (rec.id, v_target)
-    on conflict (entry_id) do nothing;
-  end loop;
-
-  -- Copy list_entries referrals onto the unified people rows.
-  update public.people p
-     set referred_by = coalesce(
-           p.referred_by,
-           le.referred_by,
-           (select m2.person_id from _le_map m2 where m2.entry_id = le.referred_by_entry)
-         )
-    from public.list_entries le
-    join _le_map m on m.entry_id = le.id
-   where p.id = m.person_id
-     and p.referred_by is null
-     and coalesce(le.referred_by, (select m2.person_id from _le_map m2 where m2.entry_id = le.referred_by_entry)) is distinct from p.id;
-
-  -- Convert people.referred_by_entry -> people.referred_by.
-  update public.people p
-     set referred_by = m.person_id
-    from _le_map m
-   where p.referred_by_entry = m.entry_id
-     and p.referred_by is null
-     and m.person_id <> p.id;
-
-  -- Drop old FKs referencing public.list_entries before repointing IDs.
-  alter table public.customer_cards drop constraint if exists customer_cards_entry_id_fkey;
-  alter table public.card_tasks drop constraint if exists card_tasks_entry_id_fkey;
-  alter table public.card_notes drop constraint if exists card_notes_entry_id_fkey;
-  alter table public.people drop constraint if exists people_referred_by_entry_fkey;
-  alter table public.people drop constraint if exists people_referred_by_one;
-
-  -- Deduplicate customer_cards across all rows mapping to the same target person_id,
-  -- keeping the already-mapped or most recently updated card.
-  with ranked as (
-    select c.entry_id,
-           row_number() over (
-             partition by coalesce(m.person_id, c.entry_id)
-             order by (c.entry_id = coalesce(m.person_id, c.entry_id)) desc,
-                      c.updated_at desc,
-                      c.entered_at desc,
-                      c.entry_id desc
-           ) as rn
-      from public.customer_cards c
-      left join _le_map m on m.entry_id = c.entry_id
-  )
-  delete from public.customer_cards c
-   using ranked r
-   where c.entry_id = r.entry_id
-     and r.rn > 1;
-
-  update public.customer_cards c
-     set entry_id = m.person_id
-    from _le_map m
-   where c.entry_id = m.entry_id and c.entry_id <> m.person_id;
-
-  update public.customer_moves mv
-     set entry_id = m.person_id
-    from _le_map m
-   where mv.entry_id = m.entry_id and mv.entry_id <> m.person_id;
-
-  update public.card_tasks t
-     set entry_id = m.person_id
-    from _le_map m
-   where t.entry_id = m.entry_id and t.entry_id <> m.person_id;
-
-  update public.card_notes n
-     set entry_id = m.person_id
-    from _le_map m
-   where n.entry_id = m.entry_id and n.entry_id <> m.person_id;
-
-  update public.pipeline_step_cancellations sc
-     set card_id = m.person_id
-    from _le_map m
-   where sc.board = 'customer'
-     and sc.card_id = m.entry_id
-     and sc.card_id <> m.person_id;
-
-  update public.activity a
-     set entity_id = m.person_id
-    from _le_map m
-   where a.entity_type = 'list_entry'
-     and a.entity_id = m.entry_id
-     and a.entity_id <> m.person_id;
-
-  -- Remove any orphaned customer_cards/tasks/notes whose entry_id does not exist in people.
-  delete from public.customer_cards c where not exists (select 1 from public.people p where p.id = c.entry_id);
-  delete from public.card_tasks t where t.entry_id is not null and not exists (select 1 from public.people p where p.id = t.entry_id);
-  delete from public.card_notes n where n.entry_id is not null and not exists (select 1 from public.people p where p.id = n.entry_id);
-
-  -- Repoint FKs directly to public.people(id).
-  alter table public.customer_cards
-    add constraint customer_cards_entry_id_fkey
-    foreign key (entry_id) references public.people (id) on delete cascade;
-  alter table public.card_tasks
-    add constraint card_tasks_entry_id_fkey
-    foreign key (entry_id) references public.people (id) on delete cascade;
-  alter table public.card_notes
-    add constraint card_notes_entry_id_fkey
-    foreign key (entry_id) references public.people (id) on delete cascade;
-end
-$$;
 
 -- Recreate referral trigger without referred_by_entry BEFORE dropping the column.
 create or replace function public.referral_guard() returns trigger
@@ -1067,7 +817,7 @@ create trigger people_withdraw_invites
   execute function public.people_withdraw_invites();
 
 alter table public.people drop column if exists referred_by_entry;
-drop table if exists public.list_entries cascade;
+drop table if exists public.list_entries restrict;
 drop function if exists public.list_entries_guard();
 
 -- Update functions that previously read public.list_entries.
@@ -1086,7 +836,7 @@ begin
   -- The short name the app shows (bookingLabel): "First meeting (MG1)" -> "MG1".
   select coalesce(case when c.kind = 'milestone' then substring(c.label from '\(([^)]+)\)\s*$') end,
                   c.label) into v_label
-    from public.board_columns(new.board, coalesce(new.owner_id, '')) c
+    from app_private.board_columns(new.board, coalesce(new.owner_id, '')) c
    where c.id = new.column_id;
   if v_label is null then
     v_label := coalesce(
@@ -1125,7 +875,7 @@ begin
     select c.workspace_id, c.person_id, coalesce(p.sponsor_id, p.owner_id) as owner_id, c.updated_at, c.next_step_date,
            case when c.next_step_date is not null then c.next_step_time end as next_step_time,
            left(btrim(coalesce(
-             (select b.label from public.board_columns('recruiting', coalesce(p.sponsor_id, p.owner_id, p.id)) b
+             (select b.label from app_private.board_columns('recruiting', coalesce(p.sponsor_id, p.owner_id, p.id)) b
                where b.id = c.next_column),
              (select s.label from public.pipeline_steps s where s.id = c.next_column),
              'Next step')), 200) as title
@@ -1154,7 +904,7 @@ begin
     select c.workspace_id, c.entry_id, coalesce(e.owner_id, e.sponsor_id) as owner_id, c.updated_at, c.next_step_date,
            case when c.next_step_date is not null then c.next_step_time end as next_step_time,
            left(btrim(coalesce(
-             (select b.label from public.board_columns('customer', coalesce(e.owner_id, e.sponsor_id, e.id)) b where b.id = c.next_column),
+             (select b.label from app_private.board_columns('customer', coalesce(e.owner_id, e.sponsor_id, e.id)) b where b.id = c.next_column),
              (select s.label from public.customer_steps s where s.id = c.next_column),
              'Next step')), 200) as title
       from public.customer_cards c
@@ -1226,7 +976,7 @@ create or replace function public.visible_person_ids() returns setof text
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
     from public.members m
     where m.user_id = auth.uid()
     order by m.joined_at, m.workspace_id
@@ -1309,7 +1059,7 @@ $$;
 
 -- Scope pre-existing SECURITY DEFINER lookup helpers to workspace + visibility (zero private
 -- Contact or cross-workspace existence oracles while preserving service callers and Tier-1 room-splits).
-create or replace function public.can_own_list(p_person_id text) returns boolean
+create or replace function app_private.can_own_list(p_person_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   select exists (
@@ -1320,7 +1070,7 @@ as $$
   )
 $$;
 
-create or replace function public.person_workspace(p_person_id text) returns text
+create or replace function app_private.person_workspace(p_person_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select p.workspace_id
@@ -1339,7 +1089,7 @@ as $$
      )
 $$;
 
-create or replace function public.has_paid(p_cost_id text, p_person_id text) returns boolean
+create or replace function app_private.has_paid(p_cost_id text, p_person_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   select exists (
@@ -1356,8 +1106,8 @@ as $$
              pay.person_id = public.current_person_id()
              or pay.person_id in (select public.visible_person_ids())
              or (
-               public.can_own_list(pay.person_id)
-               and public.person_workspace(pay.person_id) = public.current_workspace_id()
+               app_private.can_own_list(pay.person_id)
+               and app_private.person_workspace(pay.person_id) = public.current_workspace_id()
              )
            )
          )
@@ -1365,7 +1115,7 @@ as $$
   )
 $$;
 
-create or replace function public.customer_move_is_latest(p_move_id text) returns boolean
+create or replace function app_private.customer_move_is_latest(p_move_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   select exists (
@@ -1386,7 +1136,7 @@ as $$
   )
 $$;
 
-create or replace function public.pipeline_move_is_latest(p_move_id text) returns boolean
+create or replace function app_private.pipeline_move_is_latest(p_move_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   select exists (
@@ -1424,7 +1174,7 @@ $$;
 -- Downline IDs starting from p_root: cycle-safe, workspace-scoped, and strictly filtered
 -- through visible_person_ids() for non-service callers so private Contacts/Prospects never leak,
 -- while preserving unconditional Tier-1 traversal for cycle detection, deputies, and invites.
-create or replace function public.downline_ids(p_root text) returns setof text
+create or replace function app_private.downline_ids(p_root text) returns setof text
 language sql stable security definer set search_path = ''
 as $$
   with recursive team (id, workspace_id, path) as (
@@ -1554,7 +1304,7 @@ create function public.sales_customer_access(
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -1676,7 +1426,7 @@ create function public.sales_pre_reg_access(
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -1886,7 +1636,7 @@ create function public.can_delete_contact(
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -2169,7 +1919,7 @@ create function public.move_owners_all_editable(
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -2372,7 +2122,7 @@ create function public.can_delete_team_member(p_person_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -2589,7 +2339,7 @@ create function public.can_assign_contact_owner(
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -3468,7 +3218,7 @@ begin
       ) then
         raise exception 'A sponsor must be an apprentice or IBO' using errcode = '23514';
       end if;
-      if tg_op = 'UPDATE' and new.sponsor_id in (select public.downline_ids(new.id)) then
+      if tg_op = 'UPDATE' and new.sponsor_id in (select app_private.downline_ids(new.id)) then
         raise exception 'Someone cannot be sponsored by their own downline' using errcode = '23514';
       end if;
     end if;
@@ -3871,8 +3621,8 @@ create policy "log attendance of visible people" on public.attendances
   with check (
     workspace_id = (select public.current_workspace_id())
     and (person_id = (select public.current_person_id()) or public.can_edit_person_contact(person_id))
-    and public.event_workspace(event_id) = workspace_id
-    and (helper_id is null or public.person_workspace(helper_id) = workspace_id)
+    and app_private.event_workspace(event_id) = workspace_id
+    and (helper_id is null or app_private.person_workspace(helper_id) = workspace_id)
   );
 create policy "edit attendance of visible people" on public.attendances
   for update to authenticated
@@ -3883,8 +3633,8 @@ create policy "edit attendance of visible people" on public.attendances
   with check (
     workspace_id = (select public.current_workspace_id())
     and (person_id = (select public.current_person_id()) or public.can_edit_person_contact(person_id))
-    and public.event_workspace(event_id) = workspace_id
-    and (helper_id is null or public.person_workspace(helper_id) = workspace_id)
+    and app_private.event_workspace(event_id) = workspace_id
+    and (helper_id is null or app_private.person_workspace(helper_id) = workspace_id)
   );
 create policy "delete attendance of visible people" on public.attendances
   for delete to authenticated
@@ -3905,7 +3655,7 @@ create policy "log travel plans of visible people" on public.logistics
   with check (
     workspace_id = (select public.current_workspace_id())
     and (person_id = (select public.current_person_id()) or public.can_edit_person_contact(person_id))
-    and public.event_workspace(event_id) = workspace_id
+    and app_private.event_workspace(event_id) = workspace_id
   );
 create policy "edit travel plans of visible people" on public.logistics
   for update to authenticated
@@ -3916,7 +3666,7 @@ create policy "edit travel plans of visible people" on public.logistics
   with check (
     workspace_id = (select public.current_workspace_id())
     and (person_id = (select public.current_person_id()) or public.can_edit_person_contact(person_id))
-    and public.event_workspace(event_id) = workspace_id
+    and app_private.event_workspace(event_id) = workspace_id
   );
 create policy "delete travel plans of visible people" on public.logistics
   for delete to authenticated
@@ -4082,13 +3832,13 @@ drop policy if exists "read cost members" on public.shared_cost_members;
 create policy "read cost members" on public.shared_cost_members
   for select to authenticated
   using (
-    public.cost_workspace(cost_id) = (select public.current_workspace_id())
+    app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
     and (
       person_id = (select public.current_person_id())
       or person_id in (select public.visible_person_ids())
       or (
-        public.can_own_list(person_id)
-        and public.person_workspace(person_id) = (select public.current_workspace_id())
+        app_private.can_own_list(person_id)
+        and app_private.person_workspace(person_id) = (select public.current_workspace_id())
       )
     )
   );
@@ -4097,11 +3847,11 @@ drop policy if exists "opt in" on public.shared_cost_members;
 create policy "opt in" on public.shared_cost_members
   for insert to authenticated
   with check (
-    public.cost_workspace(cost_id) = (select public.current_workspace_id())
+    app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
     and (
       person_id = (select public.current_person_id())
       or (
-        public.cost_owner(cost_id) = (select public.current_person_id())
+        app_private.cost_owner(cost_id) = (select public.current_person_id())
         and public.can_edit_person_contact(person_id)
       )
     )
@@ -4111,34 +3861,34 @@ drop policy if exists "opt out unless paid" on public.shared_cost_members;
 create policy "opt out unless paid" on public.shared_cost_members
   for delete to authenticated
   using (
-    public.cost_workspace(cost_id) = (select public.current_workspace_id())
+    app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
     and (
       person_id = (select public.current_person_id())
       or (
-        public.cost_owner(cost_id) = (select public.current_person_id())
+        app_private.cost_owner(cost_id) = (select public.current_person_id())
         and (
           public.can_edit_person_contact(person_id)
           or (
-            public.can_own_list(person_id)
-            and public.person_workspace(person_id) = (select public.current_workspace_id())
+            app_private.can_own_list(person_id)
+            and app_private.person_workspace(person_id) = (select public.current_workspace_id())
           )
         )
       )
     )
-    and not public.has_paid(cost_id, person_id)
+    and not app_private.has_paid(cost_id, person_id)
   );
 
 drop policy if exists "read cost overrides" on public.cost_overrides;
 create policy "read cost overrides" on public.cost_overrides
   for select to authenticated
   using (
-    public.cost_workspace(cost_id) = (select public.current_workspace_id())
+    app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
     and (
       person_id = (select public.current_person_id())
       or person_id in (select public.visible_person_ids())
       or (
-        public.can_own_list(person_id)
-        and public.person_workspace(person_id) = (select public.current_workspace_id())
+        app_private.can_own_list(person_id)
+        and app_private.person_workspace(person_id) = (select public.current_workspace_id())
       )
     )
   );
@@ -4147,15 +3897,15 @@ drop policy if exists "organizer inserts overrides" on public.cost_overrides;
 create policy "organizer inserts overrides" on public.cost_overrides
   for insert to authenticated
   with check (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and public.cost_workspace(cost_id) = (select public.current_workspace_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
+    and not app_private.has_paid(cost_id, person_id)
     and (
       person_id = (select public.current_person_id())
       or public.can_edit_person_contact(person_id)
       or (
-        public.can_own_list(person_id)
-        and public.person_workspace(person_id) = (select public.current_workspace_id())
+        app_private.can_own_list(person_id)
+        and app_private.person_workspace(person_id) = (select public.current_workspace_id())
       )
     )
   );
@@ -4164,28 +3914,28 @@ drop policy if exists "organizer updates overrides" on public.cost_overrides;
 create policy "organizer updates overrides" on public.cost_overrides
   for update to authenticated
   using (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and public.cost_workspace(cost_id) = (select public.current_workspace_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
+    and not app_private.has_paid(cost_id, person_id)
     and (
       person_id = (select public.current_person_id())
       or public.can_edit_person_contact(person_id)
       or (
-        public.can_own_list(person_id)
-        and public.person_workspace(person_id) = (select public.current_workspace_id())
+        app_private.can_own_list(person_id)
+        and app_private.person_workspace(person_id) = (select public.current_workspace_id())
       )
     )
   )
   with check (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and public.cost_workspace(cost_id) = (select public.current_workspace_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
+    and not app_private.has_paid(cost_id, person_id)
     and (
       person_id = (select public.current_person_id())
       or public.can_edit_person_contact(person_id)
       or (
-        public.can_own_list(person_id)
-        and public.person_workspace(person_id) = (select public.current_workspace_id())
+        app_private.can_own_list(person_id)
+        and app_private.person_workspace(person_id) = (select public.current_workspace_id())
       )
     )
   );
@@ -4194,15 +3944,15 @@ drop policy if exists "organizer deletes overrides" on public.cost_overrides;
 create policy "organizer deletes overrides" on public.cost_overrides
   for delete to authenticated
   using (
-    public.cost_owner(cost_id) = (select public.current_person_id())
-    and public.cost_workspace(cost_id) = (select public.current_workspace_id())
-    and not public.has_paid(cost_id, person_id)
+    app_private.cost_owner(cost_id) = (select public.current_person_id())
+    and app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
+    and not app_private.has_paid(cost_id, person_id)
     and (
       person_id = (select public.current_person_id())
       or public.can_edit_person_contact(person_id)
       or (
-        public.can_own_list(person_id)
-        and public.person_workspace(person_id) = (select public.current_workspace_id())
+        app_private.can_own_list(person_id)
+        and app_private.person_workspace(person_id) = (select public.current_workspace_id())
       )
     )
   );
@@ -4211,13 +3961,13 @@ drop policy if exists "read payments" on public.payments;
 create policy "read payments" on public.payments
   for select to authenticated
   using (
-    public.cost_workspace(cost_id) = (select public.current_workspace_id())
+    app_private.cost_workspace(cost_id) = (select public.current_workspace_id())
     and (
       person_id = (select public.current_person_id())
       or person_id in (select public.visible_person_ids())
       or (
-        public.can_own_list(person_id)
-        and public.person_workspace(person_id) = (select public.current_workspace_id())
+        app_private.can_own_list(person_id)
+        and app_private.person_workspace(person_id) = (select public.current_workspace_id())
       )
     )
   );
@@ -4242,7 +3992,7 @@ as $$
        )
        and (
          public.acts_as_leader()
-         or p.id in (select public.downline_ids(public.current_person_id()))
+         or p.id in (select app_private.downline_ids(public.current_person_id()))
        )
        and not exists (
          select 1 from public.members m
@@ -4394,7 +4144,7 @@ begin
 
   v_name := coalesce(nullif(trim(v_inv.name), ''), nullif(trim(v_meta ->> 'name'), ''),
                      nullif(trim(v_meta ->> 'full_name'), ''), split_part(coalesce(v_email, 'New member'), '@', 1));
-  v_today := public.workspace_today(v_inv.workspace_id);
+  v_today := app_private.workspace_today(v_inv.workspace_id);
 
   insert into public.people (workspace_id, name, email, biz_class, pipeline_stage, sponsor_id,
                              joined_date, business_start_date, stage_history)
@@ -4698,7 +4448,7 @@ create or replace function public.card_entry_ids() returns setof text
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
     from public.members m
     where m.user_id = auth.uid()
     order by m.joined_at, m.workspace_id
@@ -4758,7 +4508,7 @@ as $$
      and p.id in (select public.visible_person_ids())
 $$;
 
-create or replace function public.step_card_owner(p_board text, p_card_id text) returns text
+create or replace function app_private.step_card_owner(p_board text, p_card_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select coalesce(p.owner_id, p.sponsor_id, p.id)
@@ -5088,7 +4838,7 @@ create policy "undo your latest customer move within the hour" on public.custome
     workspace_id = (select public.current_workspace_id())
     and moved_by = (select public.current_person_id())
     and moved_at > now() - interval '1 hour'
-    and public.customer_move_is_latest(id)
+    and app_private.customer_move_is_latest(id)
     and public.board_card_access('customer', entry_id, true)
   );
 
@@ -5151,7 +4901,7 @@ create function public.can_undo_pipeline_move(p_move_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id
@@ -5186,7 +4936,7 @@ as $$
      where pm.id = p_move_id
        and pm.moved_at > now() - interval '1 hour'
        and pm.person_id <> me.person_id
-       and public.pipeline_move_is_latest(pm.id)
+       and app_private.pipeline_move_is_latest(pm.id)
        and public.board_card_access('recruiting', pm.person_id, true)
   ),
   undo_seeds (seed_id, workspace_id) as (
@@ -5544,7 +5294,7 @@ create policy "cancel a booked step on a card you edit" on public.pipeline_step_
   with check (
     workspace_id = (select public.current_workspace_id())
     and cancelled_by = (select public.current_person_id())
-    and owner_id = public.step_card_owner(board, card_id)
+    and owner_id = app_private.step_card_owner(board, card_id)
     and public.board_card_access(board, card_id, true)
   );
 
@@ -5663,7 +5413,7 @@ create policy "authors remove their notes" on public.card_notes
   );
 
 -- Add 'not_now' to board_columns() outcomes.
-create or replace function public.board_columns(p_board text, p_owner text)
+create or replace function app_private.board_columns(p_board text, p_owner text)
 returns table (id text, band text, kind text, label text, ord integer)
 language sql stable security definer set search_path = ''
 as $$
@@ -6024,7 +5774,7 @@ begin
     v_next := p_next_column;
     v_date := p_next_step_date;
     v_time := case when p_next_step_date is not null then p_next_step_time end;
-  elsif v_had_card and public.booking_kept('recruiting', v_team_owner, v_card.next_column, p_to) then
+  elsif v_had_card and app_private.booking_kept('recruiting', v_team_owner, v_card.next_column, p_to) then
     v_next := v_card.next_column;
     v_date := v_card.next_step_date;
     v_time := v_card.next_step_time;
@@ -6079,7 +5829,7 @@ begin
            archived_at = null,
            archived_by = null,
            pipeline_stage = 'apprentice',
-           business_start_date = public.workspace_today(v_ws),
+           business_start_date = app_private.workspace_today(v_ws),
            stage_history = coalesce(stage_history, '[]'::jsonb) || jsonb_build_array(jsonb_build_object(
              'stage', 'apprentice',
              'at', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
@@ -6175,7 +5925,7 @@ begin
 
   -- On Ditto: mark ditto_since on the unified Contact row (never duplicates the person).
   if v_band = 'on_ditto' then
-    update public.people p set ditto_since = public.workspace_today(v_ws)
+    update public.people p set ditto_since = app_private.workspace_today(v_ws)
      where p.id = p_entry_id and p.ditto_since is null;
     v_ditto := found;
   end if;
@@ -6184,7 +5934,7 @@ begin
     v_next := p_next_column;
     v_date := p_next_step_date;
     v_time := case when p_next_step_date is not null then p_next_step_time end;
-  elsif v_had_card and public.booking_kept('customer', v_owner, v_card.next_column, p_to) then
+  elsif v_had_card and app_private.booking_kept('customer', v_owner, v_card.next_column, p_to) then
     v_next := v_card.next_column;
     v_date := v_card.next_step_date;
     v_time := v_card.next_step_time;
@@ -6448,7 +6198,7 @@ begin
     select distinct x.board, coalesce(x.board_owner, p_caller) as owner from cards x
   ), cols as (
     select o.board, o.owner, bc.id, bc.label
-      from own o cross join lateral public.board_columns(o.board, o.owner) bc
+      from own o cross join lateral app_private.board_columns(o.board, o.owner) bc
   ), sn as (
     select s.pipeline, s.stage_key, s.name from public.effective_stage_names(true) s
   )
@@ -7045,7 +6795,7 @@ begin
            'band', bc.band,
            'kind', bc.kind) order by bc.ord), '[]'::jsonb)
     into v_cols
-    from public.board_columns('recruiting', v_board_owner) bc
+    from app_private.board_columns('recruiting', v_board_owner) bc
     left join sn on sn.stage_key = bc.id
    where bc.band <> 'registered';
 
@@ -7571,7 +7321,7 @@ begin
            'team_role', (select m.role from public.members m
                           where m.user_id = auth.uid() and m.person_id = c.person_id limit 1),
            'team', (select w.name from public.workspaces w where w.id = c.workspace_id),
-           'today', public.workspace_today(c.workspace_id),
+           'today', app_private.workspace_today(c.workspace_id),
            'access', c.access,
            'can', to_jsonb(case when c.access = 'write' then v_read || v_write else v_read end),
            'team_size', (select count(*)::int from agent_private.team(c.person_id)),
@@ -7635,8 +7385,8 @@ grant execute on function public.can_undo_pipeline_move(text) to authenticated;
 revoke all on function public.can_invite_person(text) from public, anon;
 grant execute on function public.can_invite_person(text) to authenticated;
 
-revoke all on function public.downline_ids(text) from public, anon;
-grant execute on function public.downline_ids(text) to authenticated;
+revoke all on function app_private.downline_ids(text) from public, anon;
+grant execute on function app_private.downline_ids(text) to authenticated;
 
 revoke all on function public.sponsor_chain(text) from public, anon;
 grant execute on function public.sponsor_chain(text) to authenticated;
@@ -7688,8 +7438,8 @@ grant execute on function public.card_entry_ids() to authenticated;
 revoke all on function public.card_owner(text, text) from public, anon;
 grant execute on function public.card_owner(text, text) to authenticated;
 
-revoke all on function public.step_card_owner(text, text) from public, anon;
-grant execute on function public.step_card_owner(text, text) to authenticated;
+revoke all on function app_private.step_card_owner(text, text) from public, anon;
+grant execute on function app_private.step_card_owner(text, text) to authenticated;
 
 revoke all on function public.step_card_visible(text, text) from public, anon;
 grant execute on function public.step_card_visible(text, text) to authenticated;
@@ -7700,23 +7450,23 @@ grant execute on function public.board_card_access(text, text, boolean) to authe
 revoke all on function public.board_move_visible(text, text) from public, anon;
 grant execute on function public.board_move_visible(text, text) to authenticated;
 
-revoke all on function public.board_columns(text, text) from public, anon;
-grant execute on function public.board_columns(text, text) to authenticated;
+revoke all on function app_private.board_columns(text, text) from public, anon;
+grant execute on function app_private.board_columns(text, text) to authenticated;
 
-revoke all on function public.can_own_list(text) from public, anon;
-grant execute on function public.can_own_list(text) to authenticated;
+revoke all on function app_private.can_own_list(text) from public, anon;
+grant execute on function app_private.can_own_list(text) to authenticated;
 
-revoke all on function public.person_workspace(text) from public, anon;
-grant execute on function public.person_workspace(text) to authenticated;
+revoke all on function app_private.person_workspace(text) from public, anon;
+grant execute on function app_private.person_workspace(text) to authenticated;
 
-revoke all on function public.has_paid(text, text) from public, anon;
-grant execute on function public.has_paid(text, text) to authenticated;
+revoke all on function app_private.has_paid(text, text) from public, anon;
+grant execute on function app_private.has_paid(text, text) to authenticated;
 
-revoke all on function public.customer_move_is_latest(text) from public, anon;
-grant execute on function public.customer_move_is_latest(text) to authenticated;
+revoke all on function app_private.customer_move_is_latest(text) from public, anon;
+grant execute on function app_private.customer_move_is_latest(text) to authenticated;
 
-revoke all on function public.pipeline_move_is_latest(text) from public, anon;
-grant execute on function public.pipeline_move_is_latest(text) to authenticated;
+revoke all on function app_private.pipeline_move_is_latest(text) from public, anon;
+grant execute on function app_private.pipeline_move_is_latest(text) to authenticated;
 
 revoke all on function public.get_invite(text) from public;
 grant execute on function public.get_invite(text) to anon, authenticated;

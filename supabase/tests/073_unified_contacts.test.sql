@@ -107,7 +107,7 @@ insert into public.workspaces (id, name, timezone) values
    case when extract(hour from now() at time zone 'UTC') >= 10 then 'Pacific/Kiritimati' else 'Pacific/Pago_Pago' end),
   ('ucz', 'Other Team', 'America/Chicago');
 
-create temp table uct as select public.workspace_today('ucw') as today;
+create temp table uct as select app_private.workspace_today('ucw') as today;
 grant select on uct to public;
 
 insert into public.people (id, workspace_id, name, biz_class, sponsor_id, owner_id, business_start_date, list_tier, rating, how_known) values
@@ -1080,7 +1080,7 @@ select is(public.can_edit_contact('ucx', 'ucx_p', 'prospect'), false, 'D-6: cros
 select is(public.upline_contacts_access('ucx') || ':' || public.upline_sales_access('ucx') || ':' || public.upline_recruiting_access('ucx'),
   'private:totals_only:private', 'D-6: crossline upline_*_access does not leak non-visible privacy flags');
 select is(public.upline_contacts_access('ucz1'), 'private', 'D-6: cross-workspace upline_contacts_access fails closed');
-select is(coalesce(public.step_card_owner('recruiting', 'ucx_p'), 'NULL') || ':' || coalesce(public.step_card_owner('recruiting', 'ucz_p'), 'NULL'),
+select is(coalesce(app_private.step_card_owner('recruiting', 'ucx_p'), 'NULL') || ':' || coalesce(app_private.step_card_owner('recruiting', 'ucz_p'), 'NULL'),
   'NULL:NULL', 'D-6: step_card_owner returns NULL for crossline and cross-workspace cards');
 select is(coalesce(public.contact_team_owner('ucx_p'), 'NULL') || ':' || coalesce(public.contact_team_owner('ucz_p'), 'NULL'),
   'NULL:NULL', 'D-6: contact_team_owner returns NULL for crossline and cross-workspace contacts');
@@ -2929,12 +2929,12 @@ select pg_temp.run_as(3, $$insert into public.upline_privacy (person_id, workspa
 select pg_temp.as_login(1);
 select is(
   (select coalesce(string_agg(d.id, ',' order by d.id), '')
-     from public.downline_ids('uca') d(id)
+     from app_private.downline_ids('uca') d(id)
     where d.id in ('uca', 'ucb', 'uc_it7_dl_c', 'uc_it7_dl_p', 'uc_it7_dl_bp')) || '|' ||
   (select coalesce(string_agg(p.id, ',' order by p.id), '')
      from public.people p
     where p.id in ('uca', 'ucb', 'uc_it7_dl_c', 'uc_it7_dl_p', 'uc_it7_dl_bp')) || '|' ||
-  (select pg_temp.run_as(4, $$select 1 from public.downline_ids('uca') d(id)
+  (select pg_temp.run_as(4, $$select 1 from app_private.downline_ids('uca') d(id)
      where d.id in ('uc_it7_dl_c', 'uc_it7_dl_p', 'uc_it7_dl_bp')$$)),
   'uca,ucb|uca,ucb|rows=0',
   'It6-D3 (It6-C2-1): downline_ids() hides all private Contacts/Prospects for Lena & Dee while preserving Tier-1 traversal');
@@ -2944,10 +2944,10 @@ select pg_temp.run_as(2, $$update public.upline_privacy set contacts_access = 'p
 select pg_temp.as_login(1);
 select is(
   (select coalesce(string_agg(d.id, ',' order by d.id), '')
-     from public.downline_ids('uca') d(id)
+     from app_private.downline_ids('uca') d(id)
     where d.id in ('uca', 'ucb', 'uc_it7_dl_c', 'uc_it7_dl_p', 'uc_it7_dl_bp')) || ':' ||
-  (select count(*)::text from public.downline_ids('ucz1')) || ':' ||
-  (select count(*)::text from public.downline_ids('uc_it7_t1_cyc1')),
+  (select count(*)::text from app_private.downline_ids('ucz1')) || ':' ||
+  (select count(*)::text from app_private.downline_ids('uc_it7_t1_cyc1')),
   'uc_it7_dl_p,uca,ucb:0:0',
   'It6-D3: downline_ids() exposes only visible recruiting prospects under contacts=private/recruiting=edit, blocks cross-workspace, and handles cycles safely');
 
@@ -2981,7 +2981,7 @@ select pg_temp.as_login(5);
 select is(
   (select count(*)::text from public.sponsor_chain('uc_it7_sc_p')) || ':' ||
   (select count(*)::text from public.sponsor_chain('ucz1')) || ':' ||
-  (select pg_temp.try($$select * from public.downline_ids('uca')$$)
+  (select pg_temp.try($$select * from app_private.downline_ids('uca')$$)
      from (select set_config('role', 'anon', true), set_config('request.jwt.claims', '', true)) a1) || ':' ||
   (select pg_temp.try($$select * from public.sponsor_chain('uca')$$)
      from (select set_config('role', 'anon', true), set_config('request.jwt.claims', '', true)) a2),
@@ -4629,16 +4629,16 @@ insert into public.pipeline_moves (id, workspace_id, person_id, owner_id, to_col
 -- 16: It9-D9 (It9-C2-3): can_own_list, person_workspace, & has_paid hide cross-workspace & private Contacts while preserving Tier-1, service_role, & blocking anon
 select pg_temp.as_login(1);
 select is(
-  public.can_own_list('ucz1')::text || ':' ||
-  public.can_own_list('ucx')::text || ':' ||
-  coalesce(public.person_workspace('uc_c1'), 'NULL') || ':' ||
-  coalesce(public.person_workspace('ucx'), 'NULL') || ':' ||
-  public.has_paid('uc-it9-sca', 'uc_it8_vw_c')::text || ':' ||
-  public.has_paid('uc-it9-sca', 'ucx')::text || '|' ||
-  (select public.has_paid('uc-it9-sca', 'uc_it8_vw_c')::text from (select pg_temp.as_login(5)) x) || ':' ||
-  (select public.can_own_list('ucz1')::text || ':' || coalesce(public.person_workspace('uc_c1'), 'NULL') || ':' || public.has_paid('uc-it9-sca', 'uc_it8_vw_c')::text
+  app_private.can_own_list('ucz1')::text || ':' ||
+  app_private.can_own_list('ucx')::text || ':' ||
+  coalesce(app_private.person_workspace('uc_c1'), 'NULL') || ':' ||
+  coalesce(app_private.person_workspace('ucx'), 'NULL') || ':' ||
+  app_private.has_paid('uc-it9-sca', 'uc_it8_vw_c')::text || ':' ||
+  app_private.has_paid('uc-it9-sca', 'ucx')::text || '|' ||
+  (select app_private.has_paid('uc-it9-sca', 'uc_it8_vw_c')::text from (select pg_temp.as_login(5)) x) || ':' ||
+  (select app_private.can_own_list('ucz1')::text || ':' || coalesce(app_private.person_workspace('uc_c1'), 'NULL') || ':' || app_private.has_paid('uc-it9-sca', 'uc_it8_vw_c')::text
      from (select pg_temp.as_postgres(), set_config('role', 'service_role', true), set_config('request.jwt.claims', '', true)) sr) || '|' ||
-  (select pg_temp.try($$select public.can_own_list('uca')$$) || ':' || pg_temp.try($$select public.has_paid('uc-it9-sca', 'ucx')$$)
+  (select pg_temp.try($$select app_private.can_own_list('uca')$$) || ':' || pg_temp.try($$select app_private.has_paid('uc-it9-sca', 'ucx')$$)
      from (select pg_temp.as_postgres(), set_config('role', 'anon', true), set_config('request.jwt.claims', '', true)) an),
   'false:true:NULL:ucw:false:true|false:true:ucw:true|42501:42501',
   'It9-D9 (It9-C2-3): can_own_list, person_workspace, & has_paid scope to workspace+visibility, preserve Tier-1/service_role, and refuse anon');
@@ -4646,13 +4646,13 @@ select is(
 -- 17: It9-D9 (It9-C2-3): customer_move_is_latest & pipeline_move_is_latest hide private-Contact & cross-workspace moves while returning true for visible latest moves
 select pg_temp.as_login(1);
 select is(
-  public.customer_move_is_latest('uc-i10-cm-priv')::text || ':' ||
-  public.customer_move_is_latest('uc-i10-cm-xws')::text || ':' ||
-  public.customer_move_is_latest('uc-i10-cm-vis')::text || '|' ||
-  public.pipeline_move_is_latest('uc-i10-pm-priv')::text || ':' ||
-  public.pipeline_move_is_latest('uc-i10-pm-xws')::text || ':' ||
-  public.pipeline_move_is_latest('uc-i10-pm-vis')::text || '|' ||
-  (select public.customer_move_is_latest('uc-i10-cm-xws')::text || ':' || public.pipeline_move_is_latest('uc-i10-pm-xws')::text
+  app_private.customer_move_is_latest('uc-i10-cm-priv')::text || ':' ||
+  app_private.customer_move_is_latest('uc-i10-cm-xws')::text || ':' ||
+  app_private.customer_move_is_latest('uc-i10-cm-vis')::text || '|' ||
+  app_private.pipeline_move_is_latest('uc-i10-pm-priv')::text || ':' ||
+  app_private.pipeline_move_is_latest('uc-i10-pm-xws')::text || ':' ||
+  app_private.pipeline_move_is_latest('uc-i10-pm-vis')::text || '|' ||
+  (select app_private.customer_move_is_latest('uc-i10-cm-xws')::text || ':' || app_private.pipeline_move_is_latest('uc-i10-pm-xws')::text
      from (select pg_temp.as_postgres(), set_config('role', 'service_role', true), set_config('request.jwt.claims', '', true)) sr),
   'false:false:true|false:false:true|true:true',
   'It9-D9 (It9-C2-3): customer_move_is_latest & pipeline_move_is_latest hide private-Contact & cross-workspace moves and preserve visible/service callers');

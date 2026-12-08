@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261115000100_checkin_intervals.sql; existing hosted migrations remain unchanged.
 -- Prospect check-in intervals: how many months pass before Home's Today card asks for a check-in with a
 -- prospect, by how warm they are (Hot, Warm, Cold) and for someone in Not interested. Each person who
 -- can use the pipeline sets their own four; a person who hasn't uses the nearest upline's who has (walking

@@ -105,7 +105,7 @@ set local role anon;
 select set_config('request.jwt.claims', '{}', true);
 
 select throws_ok(
-  $$select * from public.downline_ids('sec_lb')$$,
+  $$select * from app_private.downline_ids('sec_lb')$$,
   '42501', null,
   'anon cannot execute downline_ids'
 );
@@ -125,12 +125,12 @@ select throws_ok(
   'anon cannot execute can_dm'
 );
 select throws_ok(
-  $$select public.person_workspace('sec_lb')$$,
+  $$select app_private.person_workspace('sec_lb')$$,
   '42501', null,
   'anon cannot execute person_workspace'
 );
 select throws_ok(
-  $$select public.cost_owner('sec_cost_b')$$,
+  $$select app_private.cost_owner('sec_cost_b')$$,
   '42501', null,
   'anon cannot execute cost_owner'
 );
@@ -145,31 +145,31 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-1111-1111-111111110002","role":"authenticated"}', true);
 
 select is(
-  (select count(*)::int from public.downline_ids('sec_lb')),
+  (select count(*)::int from app_private.downline_ids('sec_lb')),
   0,
   'member in secA cannot enumerate downline_ids of secB'
 );
 select is(
-  (select count(*)::int from public.downline_ids('sec_la')),
+  (select count(*)::int from app_private.downline_ids('sec_la')),
   0,
   'member in secA cannot enumerate upline leader downline_ids'
 );
 select is(
-  (select array_agg(d.id) from public.downline_ids('sec_ma') as d(id)),
+  (select array_agg(d.id) from app_private.downline_ids('sec_ma') as d(id)),
   array['sec_ma'],
   'member in secA can still query their own downline_ids'
 );
-select is(public.person_workspace('sec_lb'), null, 'person_workspace hides other workspace');
-select is(public.chat_eligible('sec_lb'), false, 'chat_eligible hides other workspace');
-select is(public.conversation_kind('sec_grp_b'), null, 'conversation_kind hides other workspace');
-select is(public.conversation_workspace('sec_grp_b'), null, 'conversation_workspace hides other workspace');
-select is(public.is_team_chat('sec_grp_b'), false, 'is_team_chat hides other workspace');
-select is(public.message_conversation_id('sec_msg_b'), null, 'message_conversation_id hides other workspace');
-select is(public.message_author_id('sec_msg_b'), null, 'message_author_id hides other workspace');
-select is(public.cost_owner('sec_cost_b'), null, 'cost_owner hides other workspace');
-select is(public.cost_workspace('sec_cost_b'), null, 'cost_workspace hides other workspace');
-select is(public.has_paid('sec_cost_b', 'sec_lb'), false, 'has_paid hides other workspace');
-select is(public.event_workspace('sec_ev_b'), null, 'event_workspace hides other workspace');
+select is(app_private.person_workspace('sec_lb'), null, 'person_workspace hides other workspace');
+select is(app_private.chat_eligible('sec_lb'), false, 'chat_eligible hides other workspace');
+select is(app_private.conversation_kind('sec_grp_b'), null, 'conversation_kind hides other workspace');
+select is(app_private.conversation_workspace('sec_grp_b'), null, 'conversation_workspace hides other workspace');
+select is(app_private.is_team_chat('sec_grp_b'), false, 'is_team_chat hides other workspace');
+select is(app_private.message_conversation_id('sec_msg_b'), null, 'message_conversation_id hides other workspace');
+select is(app_private.message_author_id('sec_msg_b'), null, 'message_author_id hides other workspace');
+select is(app_private.cost_owner('sec_cost_b'), null, 'cost_owner hides other workspace');
+select is(app_private.cost_workspace('sec_cost_b'), null, 'cost_workspace hides other workspace');
+select is(app_private.has_paid('sec_cost_b', 'sec_lb'), false, 'has_paid hides other workspace');
+select is(app_private.event_workspace('sec_ev_b'), null, 'event_workspace hides other workspace');
 
 -- ---------------------------------------------------------------------------
 -- 5. chat-media storage upload policy enforces announcements & DM block rules

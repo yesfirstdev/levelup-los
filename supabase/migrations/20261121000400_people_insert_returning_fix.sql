@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261121000400_people_insert_returning_fix.sql; existing hosted migrations remain unchanged.
 -- Fix INSERT ... RETURNING * (PostgREST Prefer: return=representation) on public.people.
 --
 -- public.visible_person_ids() is STABLE and queries public.people, so inside
@@ -21,7 +22,7 @@ language sql stable security definer set search_path = ''
 as $$
   select
     p_workspace_id = public.current_workspace_id()
-    and public.chat_eligible(public.current_person_id())
+    and app_private.chat_eligible(public.current_person_id())
     and (
       (
         p_biz_class in ('apprentice', 'ibo')

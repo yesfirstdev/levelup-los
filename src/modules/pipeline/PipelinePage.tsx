@@ -256,7 +256,7 @@ export function PipelinePage({
   const isThisMonth = monthOf(localDate()) === month;
 
   return (
-    <div className="mx-auto flex w-full min-w-0 max-w-[1440px] flex-col gap-4 px-4 py-4 lg:px-6">
+    <div className="flex w-full min-w-0 flex-col gap-4 px-4 py-4 lg:px-6">
       {/* Compact unified pipeline header (F9): Toggles | Goal | Actions on one row on wide screens */}
       <header className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-2 sm:gap-2 xl:flex-nowrap xl:gap-2.5 min-[1400px]:grid min-[1400px]:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] min-[1400px]:gap-2.5 2xl:gap-3">

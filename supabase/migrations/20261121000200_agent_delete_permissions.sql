@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261121000200_agent_delete_permissions.sql; existing hosted migrations remain unchanged.
 -- Milestone 5: Connected Agent Delete Permissions, 3-Level Live Access & 4h Downline Grant
 --
 -- Requirements (A1-A5 + F17/F18):
@@ -527,7 +528,7 @@ begin
            'team_role', (select m.role from public.members m
                           where m.user_id = auth.uid() and m.person_id = c.person_id limit 1),
            'team', (select w.name from public.workspaces w where w.id = c.workspace_id),
-           'today', public.workspace_today(c.workspace_id),
+           'today', app_private.workspace_today(c.workspace_id),
            'access', c.access,
            'downline_write_until', case when v_dw is not null then agent_private.fmt_utc(v_dw) else null end,
            'downline_write_active', (v_dw is not null and v_dw > now()),
@@ -2180,7 +2181,7 @@ declare
   v_audit jsonb;
 begin
   select * into c from agent_private.ctx(true);
-  v_date := coalesce(p_date, public.workspace_today(c.workspace_id));
+  v_date := coalesce(p_date, app_private.workspace_today(c.workspace_id));
 
   if v_cust_id is null or char_length(v_cust_id) > 100 then
     perform agent_private.audit(c.connection_id, 'log_sale', v_args, 'refused: invalid customer_id');
@@ -2835,7 +2836,7 @@ begin
            'band', bc.band,
            'kind', bc.kind) order by bc.ord), '[]'::jsonb)
     into v_cols
-    from public.board_columns('customer', v_board_owner) bc
+    from app_private.board_columns('customer', v_board_owner) bc
     left join sn on sn.stage_key = bc.id;
 
   v_out := jsonb_build_object(
@@ -3016,7 +3017,7 @@ begin
     perform agent_private.audit(c.connection_id, 'undo_pipeline_move', v_args, 'refused: move is older than 1 hour');
     return jsonb_build_object('error', 'Moves older than 1 hour cannot be undone. Nothing was undone.');
   end if;
-  if not public.pipeline_move_is_latest(pm.id) then
+  if not app_private.pipeline_move_is_latest(pm.id) then
     perform agent_private.audit(c.connection_id, 'undo_pipeline_move', v_args, 'refused: not the latest move');
     return jsonb_build_object('error', 'Only the latest move on a card can be undone. Nothing was undone.');
   end if;
@@ -3086,7 +3087,7 @@ begin
     perform agent_private.audit(c.connection_id, 'undo_customer_move', v_args, 'refused: move is older than 1 hour');
     return jsonb_build_object('error', 'Moves older than 1 hour cannot be undone. Nothing was undone.');
   end if;
-  if not public.customer_move_is_latest(cm.id) then
+  if not app_private.customer_move_is_latest(cm.id) then
     perform agent_private.audit(c.connection_id, 'undo_customer_move', v_args, 'refused: not the latest move');
     return jsonb_build_object('error', 'Only the latest move on a card can be undone. Nothing was undone.');
   end if;

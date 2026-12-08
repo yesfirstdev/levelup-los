@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261121000300_rls_perf_unified.sql; existing hosted migrations remain unchanged.
 -- Set-based RLS helpers and indexes for unified contacts board moves.
 -- Replaces per-row recursive scalar checks on pipeline_moves and customer_moves
 -- SELECT policies (tables written only via SECURITY DEFINER RPCs, never client
@@ -26,7 +27,7 @@ create or replace function public.visible_board_move_ids(p_kind text) returns se
 language sql stable security definer set search_path = ''
 as $$
   with recursive me as materialized (
-    select m.person_id, m.workspace_id, public.chat_eligible(m.person_id) as has_team
+    select m.person_id, m.workspace_id, app_private.chat_eligible(m.person_id) as has_team
       from public.members m
      where m.user_id = auth.uid()
      order by m.joined_at, m.workspace_id

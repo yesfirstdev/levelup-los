@@ -1,3 +1,4 @@
+-- Fork port of upstream 20261120000100_security_hardening.sql; existing hosted migrations remain unchanged.
 -- Security hardening (Phase 1 audit):
 --   1. Revoke EXECUTE from PUBLIC and anon on every non-extension function in
 --      public except public.get_invite(text), and revoke authenticated EXECUTE
@@ -37,7 +38,7 @@ as $$
       or (auth.uid() is not null and public.current_person_id() in (a, b))
 $$;
 
-create or replace function public.downline_ids(p_root text) returns setof text
+create or replace function app_private.downline_ids(p_root text) returns setof text
 language sql stable security definer set search_path = ''
 as $$
   with recursive team (id) as (
@@ -67,7 +68,7 @@ $$;
 -- 3. Scope cross-workspace SECURITY DEFINER lookup helpers
 -- ---------------------------------------------------------------------------
 
-create or replace function public.person_workspace(p_person_id text) returns text
+create or replace function app_private.person_workspace(p_person_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select p.workspace_id
@@ -76,7 +77,7 @@ as $$
     and (public.is_service_caller() or p.workspace_id = public.current_workspace_id())
 $$;
 
-create or replace function public.chat_eligible(p_person_id text) returns boolean
+create or replace function app_private.chat_eligible(p_person_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   select exists (
@@ -90,7 +91,7 @@ as $$
   )
 $$;
 
-create or replace function public.conversation_kind(p_conversation_id text) returns text
+create or replace function app_private.conversation_kind(p_conversation_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select c.kind
@@ -99,7 +100,7 @@ as $$
     and (public.is_service_caller() or c.workspace_id = public.current_workspace_id())
 $$;
 
-create or replace function public.conversation_workspace(p_conversation_id text) returns text
+create or replace function app_private.conversation_workspace(p_conversation_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select c.workspace_id
@@ -108,7 +109,7 @@ as $$
     and (public.is_service_caller() or c.workspace_id = public.current_workspace_id())
 $$;
 
-create or replace function public.is_team_chat(p_conversation_id text) returns boolean
+create or replace function app_private.is_team_chat(p_conversation_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   select coalesce((
@@ -119,7 +120,7 @@ as $$
   ), false)
 $$;
 
-create or replace function public.message_conversation_id(p_message_id text) returns text
+create or replace function app_private.message_conversation_id(p_message_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select m.conversation_id
@@ -129,7 +130,7 @@ as $$
     and (public.is_service_caller() or c.workspace_id = public.current_workspace_id())
 $$;
 
-create or replace function public.message_author_id(p_message_id text) returns text
+create or replace function app_private.message_author_id(p_message_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select m.author_id
@@ -139,7 +140,7 @@ as $$
     and (public.is_service_caller() or c.workspace_id = public.current_workspace_id())
 $$;
 
-create or replace function public.cost_owner(p_cost_id text) returns text
+create or replace function app_private.cost_owner(p_cost_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select sc.owner_id
@@ -148,7 +149,7 @@ as $$
     and (public.is_service_caller() or sc.workspace_id = public.current_workspace_id())
 $$;
 
-create or replace function public.cost_workspace(p_cost_id text) returns text
+create or replace function app_private.cost_workspace(p_cost_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select sc.workspace_id
@@ -157,7 +158,7 @@ as $$
     and (public.is_service_caller() or sc.workspace_id = public.current_workspace_id())
 $$;
 
-create or replace function public.has_paid(p_cost_id text, p_person_id text) returns boolean
+create or replace function app_private.has_paid(p_cost_id text, p_person_id text) returns boolean
 language sql stable security definer set search_path = ''
 as $$
   select exists (
@@ -170,7 +171,7 @@ as $$
   )
 $$;
 
-create or replace function public.event_workspace(p_event_id text) returns text
+create or replace function app_private.event_workspace(p_event_id text) returns text
 language sql stable security definer set search_path = ''
 as $$
   select e.workspace_id
@@ -226,9 +227,9 @@ create policy "chat media: members upload" on storage.objects
   with check (
     bucket_id = 'chat-media'
     and (storage.foldername(name))[1] in (select public.my_conversation_ids())
-    and (public.conversation_kind((storage.foldername(name))[1]) <> 'announcements'
+    and (app_private.conversation_kind((storage.foldername(name))[1]) <> 'announcements'
          or (select public.is_moderator_or_leader()))
-    and public.dm_open((storage.foldername(name))[1])
+    and app_private.dm_open((storage.foldername(name))[1])
   );
 
 -- ---------------------------------------------------------------------------
