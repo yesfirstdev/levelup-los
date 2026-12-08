@@ -50,7 +50,7 @@ select is(public.move_pipeline_card('9', 'not_contacted', 'mv-fixed-3')->'move'-
   'Not contacted yet is in the "start" band');
 select is(public.move_pipeline_card('9', 'first_meeting', 'mv-fixed-4')->'move'->>'from_column', 'not_contacted',
   'a card moves on from Not contacted yet');
-select throws_ok($$select public.move_pipeline_card('9', 'not_now')$$, '22023', null,
+select throws_ok($$select public.move_pipeline_card('9', 'no_such_col')$$, '22023', null,
   'other names aren''t columns');
 
 -- Counts --------------------------------------------------------------------------

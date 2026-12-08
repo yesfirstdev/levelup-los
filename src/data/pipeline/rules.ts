@@ -5,25 +5,33 @@
  */
 import { addMonths, differenceInCalendarDays, endOfMonth, format, startOfMonth } from "date-fns";
 import { localDate, parseDate } from "@/lib/dates";
-import type { CrmPerson } from "@/stores/peopleStore";
+import { isArchived, isContact, type CrmPerson } from "@/stores/peopleStore";
 import { downlineIds, type Viewer } from "../access";
 import { defaultStageNames, type StageNames } from "../stageNames/names";
 import {
+  DEFAULT_CUSTOMER_MEETING_GOAL,
+  DEFAULT_CUSTOMER_TARGETS,
   DEFAULT_MG1_GOAL,
   DO_NOT_CONTACT,
   DEFAULT_TARGETS,
+  MAX_REVISIT_NOTE,
   MILESTONES,
   MIN_SAMPLE,
+  NOT_INTERESTED,
+  NOT_NOW,
   PERSON_TYPE_LABEL,
   POST_REGISTRATION_BAND,
   RECRUITING_BOARD,
   REFERRAL_SOURCE,
   REFERRAL_SOURCE_TAG,
+  REVISIT,
   STALE_DAYS,
   TRANSITIONS,
   type BoardDef,
   type ConversionTargets,
+  type CustomerConversionTargets,
   type MilestoneCode,
+  type MoveRevisitOptions,
   type PipelineCard,
   type PipelineColumn,
   type PipelineMove,
@@ -31,13 +39,16 @@ import {
   type PipelineStep,
   type RateTone,
   type RecruitingBand,
+  type RevisitOutcomeColumn,
   type StatRequest,
   type StatShare,
   type StepBand,
   type StepHide,
+  type StepTargets,
   type TeamSetting,
   type TransitionKey,
 } from "./types";
+import { DEFAULT_CHECK_IN_MONTHS, type CheckInMonths } from "./checkIns";
 
 // ---------------------------------------------------------------------------
 // Milestones, bands and columns
@@ -203,6 +214,74 @@ export const recruitingBand = (column: string, steps: PipelineStep[]): Recruitin
 export const isMilestoneBand = (b: RecruitingBand): b is MilestoneCode => bandIndex(b) >= 0;
 
 // ---------------------------------------------------------------------------
+// Revisit rules (both boards)
+// ---------------------------------------------------------------------------
+
+/** Outcome columns that preserve `revisitAt` / `revisitNote` (Do not contact always clears both). */
+export function isRevisitOutcomeColumn(col: string): col is RevisitOutcomeColumn {
+  return col === NOT_NOW || col === REFERRAL_SOURCE || col === NOT_INTERESTED;
+}
+
+/** True when a card parked in a revisit-capable outcome column is due on or before `today`. */
+export function isDueForRevisit(
+  card: { column: string; revisitAt?: string | null; droppedAt?: string | null },
+  today: string,
+): boolean {
+  return (
+    !card.droppedAt &&
+    isRevisitOutcomeColumn(card.column) &&
+    Boolean(card.revisitAt) &&
+    card.revisitAt! <= today
+  );
+}
+
+/** Strict calendar-date check for `"YYYY-MM-DD"` strings (no UTC shift). */
+export function isValidRevisitDate(s: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const [y, m, d] = s.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+
+/** Validation error message for revisit options, or null when valid. */
+export function revisitError(opts?: MoveRevisitOptions): string | null {
+  if (!opts) return null;
+  if (opts.revisitAt != null && opts.revisitAt !== "" && !isValidRevisitDate(opts.revisitAt)) {
+    return "Choose a valid revisit date.";
+  }
+  if (opts.revisitNote != null && opts.revisitNote.trim().length > MAX_REVISIT_NOTE) {
+    return `Keep the revisit note to ${MAX_REVISIT_NOTE} characters.`;
+  }
+  return null;
+}
+
+/**
+ * Resolve stored `{ revisitAt, revisitNote }` for a target column.
+ * Mirrors Postgres `move_pipeline_card` / `move_customer_card`:
+ *  - `not_now`, `referral_source`, `not_interested` preserve date + trimmed note
+ *  - `do_not_contact` and every active/start/milestone/step column ALWAYS clear both to `null`
+ */
+export function resolveRevisit(
+  to: string,
+  opts?: MoveRevisitOptions,
+): { revisitAt: string | null; revisitNote: string | null } {
+  if (!isRevisitOutcomeColumn(to)) return { revisitAt: null, revisitNote: null };
+  const revisitAt = opts?.revisitAt ? opts.revisitAt.trim() || null : null;
+  const revisitNote = opts?.revisitNote ? opts.revisitNote.trim() || null : null;
+  return { revisitAt, revisitNote };
+}
+
+/** True when the resolved revisit date or note differs from what is currently stored on the card. */
+export function revisitChanged(
+  card: { revisitAt?: string | null; revisitNote?: string | null },
+  next: { revisitAt: string | null; revisitNote: string | null },
+): boolean {
+  return (
+    (card.revisitAt ?? null) !== next.revisitAt || (card.revisitNote ?? null) !== next.revisitNote
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Moves
 // ---------------------------------------------------------------------------
 
@@ -211,14 +290,27 @@ export type MoveCheck<C = PipelineColumn> =
 
 /** Can this card move to `to` on a board with these columns? (Both boards.) */
 export function validateMove<C extends PipelineColumn<string> = PipelineColumn>(
-  card: Pick<PipelineCard, "column" | "droppedAt"> | undefined,
+  card: Pick<PipelineCard, "column" | "droppedAt" | "revisitAt" | "revisitNote"> | undefined,
   to: string,
   columns: C[],
+  opts?: MoveRevisitOptions,
+  stored = true,
 ): MoveCheck<C> {
   if (!card || card.droppedAt) return { ok: false, reason: "not-on-board" };
+  // Virtual "Ready to revisit" column is auto-surfaced, never a stored move target.
+  if (to === REVISIT) return { ok: false, reason: "unknown-column" };
   const col = columns.find((c) => c.id === to);
   if (!col) return { ok: false, reason: "unknown-column" };
-  if (card.column === to) return { ok: false, reason: "same-column" };
+  if (stored && card.column === to) {
+    if (
+      isRevisitOutcomeColumn(to) &&
+      opts !== undefined &&
+      revisitChanged(card, resolveRevisit(to, opts))
+    ) {
+      return { ok: true, to: col };
+    }
+    return { ok: false, reason: "same-column" };
+  }
   return { ok: true, to: col };
 }
 
@@ -236,11 +328,13 @@ export type RecruitingMoveCheck<C = PipelineColumn> =
 
 /** `validateMove` for a PROSPECT's card on the recruiting board: not into a step after Registered. */
 export function validateProspectMove<C extends PipelineColumn<string> = PipelineColumn>(
-  card: Pick<PipelineCard, "column" | "droppedAt"> | undefined,
+  card: Pick<PipelineCard, "column" | "droppedAt" | "revisitAt" | "revisitNote"> | undefined,
   to: string,
   columns: C[],
+  opts?: MoveRevisitOptions,
+  stored = true,
 ): RecruitingMoveCheck<C> {
-  const check = validateMove(card, to, columns);
+  const check = validateMove(card, to, columns, opts, stored);
   if (check.ok && check.to.kind === "step" && check.to.band === POST_REGISTRATION_BAND)
     return { ok: false, reason: "registered-only" };
   return check;
@@ -276,6 +370,7 @@ export function validateRegisteredMove<C extends PipelineColumn<string> = Pipeli
   columns: C[],
 ): RecruitingMoveCheck<C> {
   if (card?.droppedAt) return { ok: false, reason: "not-on-board" };
+  if (to === REVISIT) return { ok: false, reason: "after-registered-only" };
   const col = columns.find((c) => c.id === to);
   if (!col) return { ok: false, reason: "unknown-column" };
   if (col.band !== POST_REGISTRATION_BAND) return { ok: false, reason: "after-registered-only" };
@@ -284,8 +379,16 @@ export function validateRegisteredMove<C extends PipelineColumn<string> = Pipeli
 }
 
 /** The people patch that registering applies: an apprentice from today. */
-export function registrationPatch(today: string): Partial<CrmPerson> {
-  return { bizClass: "apprentice", pipelineStage: "apprentice", businessStartDate: today };
+export function registrationPatch(today: string, sponsorId?: string | null): Partial<CrmPerson> {
+  return {
+    bizClass: "apprentice",
+    ownerId: null,
+    ...(sponsorId !== undefined ? { sponsorId } : {}),
+    archivedAt: null,
+    archivedBy: null,
+    pipelineStage: "apprentice",
+    businessStartDate: today,
+  };
 }
 
 /** The column after `columnId` on this board (null at the end). */
@@ -565,6 +668,99 @@ export function biggestGap(stats: TransitionStat[]): TransitionStat | null {
   return worst;
 }
 
+/**
+ * Distinct contacts in `owners` reaching each non-fixed progress column (or past it)
+ * during `[from, to]`. Monotonic left-to-right across the board's progress columns.
+ */
+export function countColumnProgress<B extends string>(
+  moves: readonly {
+    personId: string;
+    ownerId: string;
+    to: string;
+    milestone: B;
+    movedAt: string;
+  }[],
+  columns: readonly PipelineColumn<B>[],
+  owners: ReadonlySet<string> | null,
+  from: string,
+  to: string,
+): Record<string, number> {
+  const progress = columns.filter((c) => c.kind !== "fixed");
+  const ids = new Set(progress.map((c) => c.id));
+  const pos = new Map(progress.map((c, i) => [c.id, i] as const));
+  const maxPos = new Map<string, number>();
+
+  for (const m of moves) {
+    if (owners && !owners.has(m.ownerId)) continue;
+    const d = dayOf(m.movedAt);
+    if (d < from || d > to) continue;
+    const colId = ids.has(m.to) ? m.to : ids.has(m.milestone) ? m.milestone : null;
+    if (!colId) continue;
+    const p = pos.get(colId);
+    if (p === undefined) continue;
+    if (p > (maxPos.get(m.personId) ?? -1)) maxPos.set(m.personId, p);
+  }
+
+  const out: Record<string, number> = {};
+  for (let i = 0; i < progress.length; i++) {
+    let n = 0;
+    for (const p of maxPos.values()) if (p >= i) n++;
+    out[progress[i].id] = n;
+  }
+  return out;
+}
+
+/**
+ * Per-owner monotonic column reach counts for `[from, to]`.
+ * Uses the exact same progress rules as `countColumnProgress` so individual
+ * rows explain how the overall column conversion came together.
+ */
+export function countColumnProgressByOwner(
+  moves: readonly {
+    personId: string;
+    ownerId: string;
+    to: string;
+    milestone: string;
+    movedAt: string;
+  }[],
+  columns: readonly PipelineColumn<string>[],
+  ownerIds: readonly string[],
+  from: string,
+  to: string,
+): Map<string, Record<string, number>> {
+  const progress = columns.filter((c) => c.kind !== "fixed");
+  const ids = new Set(progress.map((c) => c.id));
+  const pos = new Map(progress.map((c, i) => [c.id, i] as const));
+  const allowed = new Set(ownerIds);
+  const byOwner = new Map<string, Map<string, number>>();
+  for (const id of ownerIds) byOwner.set(id, new Map());
+
+  for (const m of moves) {
+    if (!allowed.has(m.ownerId)) continue;
+    const d = dayOf(m.movedAt);
+    if (d < from || d > to) continue;
+    const colId = ids.has(m.to) ? m.to : ids.has(m.milestone) ? m.milestone : null;
+    if (!colId) continue;
+    const p = pos.get(colId);
+    if (p === undefined) continue;
+    const ownerMax = byOwner.get(m.ownerId)!;
+    if (p > (ownerMax.get(m.personId) ?? -1)) ownerMax.set(m.personId, p);
+  }
+
+  const out = new Map<string, Record<string, number>>();
+  for (const id of ownerIds) {
+    const ownerMax = byOwner.get(id)!;
+    const counts: Record<string, number> = {};
+    for (let i = 0; i < progress.length; i++) {
+      let n = 0;
+      for (const p of ownerMax.values()) if (p >= i) n++;
+      counts[progress[i].id] = n;
+    }
+    out.set(id, counts);
+  }
+  return out;
+}
+
 export interface BandBreakdown {
   band: StepBand;
   /** People who reached the band's milestone in the period. */
@@ -728,20 +924,56 @@ export function personKind(
     onReferralBoard ||
     hasReferralSourceTag(person.tags) ||
     (!!card && !card.droppedAt && card.column === REFERRAL_SOURCE);
-  if (person.bizClass !== "prospect") return { type: null, referralSource };
+  if (person.bizClass !== "prospect" && person.bizClass !== "contact")
+    return { type: null, referralSource };
   if (card?.droppedAt) return { type: "filtered", referralSource };
   const band: RecruitingBand = card ? recruitingBand(card.column, [...steps]) : "start";
   return { type: TYPE_OF_BAND[band], referralSource };
 }
 
-/** `personKind` for many people: the cards indexed once. */
+/**
+ * Nobody sees their own tags (an upline may note a mindset that would hurt to
+ * read). THE rule: the viewer is looking at themselves. Everyone else sees
+ * the tags as before. Not a security boundary: the database still sends a
+ * person their own row.
+ */
+export const canSeeTags = (person: Pick<CrmPerson, "id">, viewerId: string | undefined): boolean =>
+  person.id !== viewerId;
+
+/** The stored tags this viewer may see: none on their own person. Every surface goes through it. */
+export const visibleTags = (
+  person: Pick<CrmPerson, "id" | "tags">,
+  viewerId: string | undefined,
+): string[] => (canSeeTags(person, viewerId) ? (person.tags ?? []) : []);
+
+/**
+ * What a tag edit adds to a patch: the new list, or nothing at all on the
+ * viewer's own person (the stored tags must stay as they are: an own row has
+ * no tags in the app's state, and an empty list would be written back).
+ */
+export const tagsPatch = (
+  person: Pick<CrmPerson, "id">,
+  viewerId: string | undefined,
+  tags: readonly string[],
+): Partial<Pick<CrmPerson, "tags">> =>
+  canSeeTags(person, viewerId) ? { tags: tags.length ? [...tags] : undefined } : {};
+
+/**
+ * `personKind` for many people: the cards indexed once. For the viewer's own
+ * person the Referral source tag is never shown, whether it is stored or
+ * comes from a card (the type is not a tag and stays).
+ */
 export function personKindOf(
   cards: readonly PipelineCard[],
   steps: readonly PipelineStep[],
   referralBoardIds: ReadonlySet<string> = new Set(),
+  viewerId?: string,
 ): (p: Pick<CrmPerson, "id" | "bizClass" | "tags">) => PersonKind {
   const byId = new Map(cards.map((c) => [c.personId, c]));
-  return (p) => personKind(p, byId.get(p.id), steps, referralBoardIds.has(p.id));
+  return (p) => {
+    const kind = personKind(p, byId.get(p.id), steps, referralBoardIds.has(p.id));
+    return canSeeTags(p, viewerId) ? kind : { ...kind, referralSource: false };
+  };
 }
 
 /** The words the map's and the list's stage column show for a person. */
@@ -826,7 +1058,7 @@ export function implicitRegisteredCard(p: CrmPerson): PipelineCard {
   };
 }
 
-/** The card for each prospect still on the board (dropped cards left out). */
+/** The card for each active contact on the recruiting board (dropped & archived left out). */
 export function boardCards(
   prospects: CrmPerson[],
   cards: PipelineCard[],
@@ -834,8 +1066,10 @@ export function boardCards(
   const byId = new Map(cards.map((c) => [c.personId, c]));
   const out: { person: CrmPerson; card: PipelineCard }[] = [];
   for (const person of prospects) {
-    if (!isPipelineProspect(person)) continue;
-    const card = byId.get(person.id) ?? implicitCard(person);
+    if (!isContact(person) || isArchived(person)) continue;
+    const stored = byId.get(person.id);
+    if (!stored && person.bizClass !== "prospect") continue;
+    const card = stored ?? implicitCard(person);
     if (card.droppedAt) continue;
     out.push({ person, card });
   }
@@ -930,10 +1164,26 @@ export function reorderOwnSteps<S extends PipelineStep<string>>(
 
 export interface EffectiveSettings {
   mg1Goal: number;
-  /** Who set the goal (null = the app default). */
+  /** Who set the recruiting team goal (null = the app default). */
   goalFrom: string | null;
+  customerMeetingGoal: number;
+  /** Who set the customer team goal (null = the app default). */
+  customerGoalFrom: string | null;
+  /** Own-only personal monthly recruiting meetings goal (never inherited; null when unset). */
+  personalMg1Goal: number | null;
+  /** Own-only personal monthly customer meetings goal (never inherited; null when unset). */
+  personalCustomerMeetingGoal: number | null;
   targets: ConversionTargets;
   targetsFrom: string | null;
+  customerTargets: CustomerConversionTargets;
+  customerTargetsFrom: string | null;
+  /** Per-step target overrides merged down the sponsor chain (person's own wins over upline). */
+  stepTargets: StepTargets;
+  /** Only this person's own per-step target overrides. */
+  ownStepTargets: StepTargets;
+  /** The four prospect check-in intervals, taken whole from one person. */
+  checkIns: CheckInMonths;
+  checkInsFrom: string | null;
 }
 
 /** The nearest setting up the chain (the person's own first), else the defaults. */
@@ -941,8 +1191,23 @@ export function effectiveSettings(chain: string[], settings: TeamSetting[]): Eff
   const byId = new Map(settings.map((s) => [s.personId, s]));
   let mg1Goal = DEFAULT_MG1_GOAL;
   let goalFrom: string | null = null;
+  let customerMeetingGoal = DEFAULT_CUSTOMER_MEETING_GOAL;
+  let customerGoalFrom: string | null = null;
   let targets = DEFAULT_TARGETS;
   let targetsFrom: string | null = null;
+  let customerTargets = DEFAULT_CUSTOMER_TARGETS;
+  let customerTargetsFrom: string | null = null;
+  let checkIns = DEFAULT_CHECK_IN_MONTHS;
+  let checkInsFrom: string | null = null;
+  const stepTargets: StepTargets = {};
+  for (let i = 0; i < chain.length; i++) {
+    const s = byId.get(chain[i]);
+    if (s?.stepTargets) {
+      for (const [k, v] of Object.entries(s.stepTargets)) {
+        if (validTarget(v)) stepTargets[k] = v;
+      }
+    }
+  }
   for (let i = chain.length - 1; i >= 0; i--) {
     const s = byId.get(chain[i]);
     if (!s) continue;
@@ -950,12 +1215,46 @@ export function effectiveSettings(chain: string[], settings: TeamSetting[]): Eff
       mg1Goal = s.mg1Goal;
       goalFrom = s.personId;
     }
+    if (customerGoalFrom === null && s.customerMeetingGoal != null) {
+      customerMeetingGoal = s.customerMeetingGoal;
+      customerGoalFrom = s.personId;
+    }
     if (targetsFrom === null && s.targets !== null) {
       targets = s.targets;
       targetsFrom = s.personId;
     }
+    if (customerTargetsFrom === null && s.customerTargets != null) {
+      customerTargets = s.customerTargets;
+      customerTargetsFrom = s.personId;
+    }
+    if (checkInsFrom === null && s.checkIns) {
+      checkIns = s.checkIns;
+      checkInsFrom = s.personId;
+    }
   }
-  return { mg1Goal, goalFrom, targets, targetsFrom };
+  const own = chain.length ? byId.get(chain[chain.length - 1]) : undefined;
+  const ownStepTargets: StepTargets = {};
+  if (own?.stepTargets) {
+    for (const [k, v] of Object.entries(own.stepTargets)) {
+      if (validTarget(v)) ownStepTargets[k] = v;
+    }
+  }
+  return {
+    mg1Goal,
+    goalFrom,
+    customerMeetingGoal,
+    customerGoalFrom,
+    personalMg1Goal: own?.personalMg1Goal ?? null,
+    personalCustomerMeetingGoal: own?.personalCustomerMeetingGoal ?? null,
+    targets,
+    targetsFrom,
+    customerTargets,
+    customerTargetsFrom,
+    stepTargets,
+    ownStepTargets,
+    checkIns,
+    checkInsFrom,
+  };
 }
 
 export const MAX_GOAL = 9999;

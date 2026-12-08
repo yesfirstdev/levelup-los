@@ -4,19 +4,30 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { answerStatRequest, approveDraft, markNotificationsRead, useCurrentUser } from "@/data";
 import { shortAgo } from "@/modules/chat/format";
+import { requestOpenCard } from "@/modules/pipeline/openCard";
 import type { InboxRow, InboxTarget } from "./model";
 
 import { Sensitive } from "@/components/brand";
-export function useOpenInboxTarget() {
+export function useOpenInboxTarget(opts?: { onOpenFeedback?: (id: string) => void }) {
   const navigate = useNavigate();
-  const me = useCurrentUser().personId;
+  const user = useCurrentUser();
+  const me = user.personId;
+  const admin = !!user.admin;
   return (t: InboxTarget | null) => {
     if (!t) return;
     if (t.kind === "person") navigate({ to: "/people/$id", params: { id: t.id } });
-    else if (t.kind === "profile") navigate({ to: "/people/$id", params: { id: me } });
-    else if (t.kind === "pipeline") navigate({ to: "/pipeline", search: { tab: t.tab } });
+    else if (t.kind === "card") {
+      requestOpenCard({ board: t.board, id: t.id });
+      navigate({ to: "/pipeline", search: { board: t.board } });
+    } else if (t.kind === "profile") navigate({ to: "/people/$id", params: { id: me } });
+    else if (t.kind === "pipeline")
+      navigate({ to: "/pipeline", search: t.tab ? { tab: t.tab } : undefined });
     else if (t.kind === "team") navigate({ to: "/settings/team" });
-    else if (t.conversationId) {
+    else if (t.kind === "feedback") {
+      if (admin) navigate({ to: "/settings/feedback", search: { id: t.feedbackId } });
+      else if (opts?.onOpenFeedback) opts.onOpenFeedback(t.feedbackId);
+      else navigate({ to: "/inbox", search: { feedback: t.feedbackId } });
+    } else if (t.conversationId) {
       navigate({
         to: "/chats/$id",
         params: { id: t.conversationId },
@@ -32,8 +43,16 @@ export function useOpenInboxTarget() {
  * Decline for requests to see your pipeline numbers. The
  * title opens the target (the whole row is clickable) and marks it read.
  */
-export function NotificationRow({ row, compact }: { row: InboxRow; compact?: boolean }) {
-  const open = useOpenInboxTarget();
+export function NotificationRow({
+  row,
+  compact,
+  onOpenFeedback,
+}: {
+  row: InboxRow;
+  compact?: boolean;
+  onOpenFeedback?: (id: string) => void;
+}) {
+  const open = useOpenInboxTarget({ onOpenFeedback });
   const Icon = row.icon;
   const go = () => {
     markNotificationsRead(row.ids);

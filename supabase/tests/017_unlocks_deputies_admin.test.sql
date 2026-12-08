@@ -9,7 +9,7 @@
 -- Maria's customer. No feature switch rows (everything off).
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(46);
+select plan(47);
 
 create function pg_temp.login(p_person text) returns void language plpgsql as $$
 declare
@@ -70,10 +70,18 @@ select throws_ok($$delete from public.app_admins$$,
 select pg_temp.login('6');
 select ok(pg_temp.sees('1'), 'Marcus (Maria''s deputy) sees Maria');
 select ok(pg_temp.sees('4') and pg_temp.sees('700'), 'and her whole team (Jamal and Tasha under Anita)');
+select is((select count(*)::int from public.people where id = 'c1'), 1,
+  'he sees Maria''s customer c1 by default');
+select ok((select count(*) from public.people where owner_id = '1' and biz_class in ('contact', 'prospect', 'customer')) > 0,
+  'he reads Maria''s contacts, like her uplines would');
+select pg_temp.login('1');
+insert into public.upline_privacy (workspace_id, person_id, contacts_access) values ('w1', '1', 'private');
+select pg_temp.login('6');
 select is((select count(*)::int from public.people where id = 'c1'), 0,
-  'but not Maria''s customers (customers stay private)');
-select ok((select count(*) from public.list_entries where owner_id = '1') > 0,
-  'he reads Maria''s list, like her uplines would');
+  'and not Maria''s customer when Maria marks contacts private');
+select pg_temp.logout();
+delete from public.upline_privacy where person_id = '1';
+select pg_temp.login('6');
 select ok(public.is_upline_of('4'), 'he coaches Maria''s team');
 select ok(not public.is_upline_of('1'), 'but not Maria herself');
 select pg_temp.login('3');

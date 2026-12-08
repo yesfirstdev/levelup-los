@@ -37,7 +37,13 @@ export function countByStage(
   people: Map<string, CrmPerson>,
   today?: Date,
 ): Record<BizClass, number> {
-  const c: Record<BizClass, number> = { prospect: 0, apprentice: 0, ibo: 0, customer: 0 };
+  const c: Record<BizClass, number> = {
+    prospect: 0,
+    apprentice: 0,
+    ibo: 0,
+    customer: 0,
+    contact: 0,
+  };
   for (const a of rows) {
     const s = attendeeStage(a, people, today);
     if (s) c[s]++;

@@ -35,51 +35,44 @@ import {
   addPerson,
   effectiveBizClass,
   localDate,
-  updatePipelineCard,
   useCurrentUser,
-  useVisibleTeam,
+  useUnlocks,
+  useVisibleTeamMembers,
   type ContactRating,
   type CrmPerson,
+  type ListTier,
 } from "@/data";
 import { cn } from "@/lib/utils";
-import { PhoneInput, RatingPicker, STAGE_LABEL, Sensitive } from "@/components/brand";
+import { PhoneInput, RatingPicker, STAGE_LABEL, Sensitive, TierPicker } from "@/components/brand";
+import { sensitive, type SensitiveKind } from "@/lib/sensitive";
 import { anniversaryOf, fullDate } from "./model";
 
-import { sensitive, type SensitiveKind } from "@/lib/sensitive";
 const schema = z
   .object({
-    path: z.enum(["business", "customer"]),
-    stage: z.enum(["prospect", "apprentice", "ibo"]),
+    path: z.enum(["contact", "team"]),
+    stage: z.enum(["apprentice", "ibo"]),
     name: z.string().trim().min(1, "Enter a name"),
     email: z.union([z.literal(""), z.string().trim().email("Enter a valid email")]),
     phone: z.string().trim(),
     location: z.string().trim(),
-    joinedDate: z.string(),
+    howKnown: z.string().trim().max(120, "Keep under 120 characters"),
     sponsorId: z.string(),
     iboNumber: z.string().trim(),
     ltdNumber: z.string().trim(),
     businessStartDate: z.string(),
     ownerId: z.string(),
-    monthlyVolume: z
-      .string()
-      .trim()
-      .refine((v) => v === "" || (Number.isFinite(Number(v)) && Number(v) >= 0), {
-        message: "Enter a number of 0 or more",
-      }),
     notes: z.string(),
   })
   .superRefine((v, ctx) => {
     const need = (path: keyof typeof v, message: string) =>
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message });
-    if (v.path === "customer") {
-      if (!v.ownerId) need("ownerId", "Choose who owns this customer");
+    if (v.path === "contact") {
+      if (!v.ownerId) need("ownerId", "Choose who owns this contact");
       return;
     }
     if (!v.sponsorId) need("sponsorId", "Choose a sponsor");
-    if (v.stage !== "prospect") {
-      if (!v.iboNumber) need("iboNumber", "Required for apprentices and IBOs");
-      if (!v.ltdNumber) need("ltdNumber", "Required for apprentices and IBOs");
-    }
+    if (!v.iboNumber) need("iboNumber", "Required for apprentices and IBOs");
+    if (!v.ltdNumber) need("ltdNumber", "Required for apprentices and IBOs");
     if (v.stage === "apprentice" && !v.businessStartDate)
       need("businessStartDate", "Required for apprentices");
     if (v.businessStartDate && v.businessStartDate > localDate())
@@ -88,21 +81,20 @@ const schema = z
 
 type Values = z.infer<typeof schema>;
 
-function blank(path: "business" | "customer", me: string): Values {
+function blank(path: "contact" | "team", me: string): Values {
   return {
     path,
-    stage: "prospect",
+    stage: "apprentice",
     name: "",
     email: "",
     phone: "",
     location: "",
-    joinedDate: localDate(),
+    howKnown: "",
     sponsorId: me,
     iboNumber: "",
     ltdNumber: "",
     businessStartDate: "",
     ownerId: me,
-    monthlyVolume: "",
     notes: "",
   };
 }
@@ -110,8 +102,8 @@ function blank(path: "business" | "customer", me: string): Values {
 const opt = (s: string) => (s ? s : undefined);
 
 /**
- * Add a person on the business path (prospect / apprentice / IBO under a
- * sponsor) or the customer path (owned by an apprentice or IBO).
+ * Quick-add a unified contact (list tier, heat, how known, no Joined date)
+ * or a registered team member (apprentice / IBO).
  */
 export function AddPersonDialog({
   open,
@@ -121,20 +113,22 @@ export function AddPersonDialog({
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
-  defaultPath: "business" | "customer";
-  /** Change to reset the form (e.g. bump on every open). */
+  defaultPath: "contact" | "team";
   formKey: number;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[92dvh] w-[calc(100%-2rem)] gap-5 overflow-y-auto rounded-card sm:max-w-xl">
         <DialogHeader className="text-left">
-          <DialogTitle className="text-lg font-extrabold">Add person</DialogTitle>
+          <DialogTitle className="text-lg font-extrabold">
+            {defaultPath === "contact" ? "Add contact" : "Add team member"}
+          </DialogTitle>
           <DialogDescription>
-            Add someone to your business team or one of your customers.
+            {defaultPath === "contact"
+              ? "Add someone you know or met. You can track their purchases and recruiting progress on one profile."
+              : "Add a registered apprentice or IBO to your team."}
           </DialogDescription>
         </DialogHeader>
-        {/* A new key on every open starts the form clean with the right path. */}
         <AddPersonForm key={formKey} defaultPath={defaultPath} onDone={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
@@ -145,28 +139,39 @@ function AddPersonForm({
   defaultPath,
   onDone,
 }: {
-  defaultPath: "business" | "customer";
+  defaultPath: "contact" | "team";
   onDone: () => void;
 }) {
   const user = useCurrentUser();
-  const team = useVisibleTeam();
+  const canSeeTeam = useUnlocks().can.team;
+  const teamMembers = useVisibleTeamMembers();
   const navigate = useNavigate();
+  const initialPath: "contact" | "team" = canSeeTeam ? defaultPath : "contact";
   const form = useForm<Values>({
     resolver: zodResolver(schema),
-    defaultValues: blank(defaultPath, user.personId),
+    defaultValues: blank(initialPath, user.personId),
   });
+  const [listTier, setListTier] = useState<ListTier | null>(null);
   const [rating, setRating] = useState<ContactRating | null>(null);
   const path = useWatch({ control: form.control, name: "path" });
   const stage = useWatch({ control: form.control, name: "stage" });
   const startDate = useWatch({ control: form.control, name: "businessStartDate" });
 
-  const sponsors = useMemo(() => [...team].sort((a, b) => a.name.localeCompare(b.name)), [team]);
-  const owners = useMemo(
-    () => sponsors.filter((p) => effectiveBizClass(p) !== "prospect"),
-    [sponsors],
-  );
+  const owners = useMemo(() => {
+    const map = new Map<string, CrmPerson>();
+    for (const m of teamMembers) map.set(m.id, m);
+    if (!map.has(user.personId)) {
+      map.set(user.personId, {
+        id: user.personId,
+        name: user.name,
+        bizClass: user.role === "ibo" || user.role === "leader" ? "ibo" : "apprentice",
+      } as CrmPerson);
+    }
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }, [teamMembers, user.name, user.personId, user.role]);
+
   const nameOf = (id: string) =>
-    id === user.personId ? `${user.name} (you)` : (team.find((p) => p.id === id)?.name ?? "");
+    id === user.personId ? `${user.name} (you)` : (owners.find((p) => p.id === id)?.name ?? "");
 
   const onSubmit = (v: Values) => {
     const base = {
@@ -174,41 +179,35 @@ function AddPersonForm({
       email: opt(v.email),
       phone: opt(v.phone),
       location: opt(v.location),
-      joinedDate: opt(v.joinedDate),
       notes: opt(v.notes),
     };
     const person: Omit<CrmPerson, "id"> =
-      v.path === "customer"
+      v.path === "contact"
         ? {
             ...base,
-            bizClass: "customer",
-            ownerId: v.ownerId,
-            sponsorId: null,
-            monthlyVolume: v.monthlyVolume === "" ? undefined : Number(v.monthlyVolume),
+            bizClass: "contact",
+            ownerId: v.ownerId || user.personId,
+            sponsorId: v.ownerId || user.personId,
+            addedBy: user.personId,
+            listTier: listTier ?? undefined,
+            rating: rating ?? undefined,
+            howKnown: opt(v.howKnown),
           }
         : {
             ...base,
             bizClass: v.stage,
             pipelineStage: v.stage,
             sponsorId: v.sponsorId,
-            iboNumber: v.stage === "prospect" ? opt(v.iboNumber) : v.iboNumber,
-            ltdNumber: v.stage === "prospect" ? opt(v.ltdNumber) : v.ltdNumber,
-            businessStartDate: v.stage === "prospect" ? undefined : opt(v.businessStartDate),
+            iboNumber: v.iboNumber,
+            ltdNumber: v.ltdNumber,
+            businessStartDate: opt(v.businessStartDate),
           };
     const created = addPerson(person);
-    // Hot / Warm / Cold lives on the prospect's pipeline card.
-    if (person.bizClass === "prospect" && rating) updatePipelineCard(created.id, { rating });
-    const hidden = v.path === "customer" && v.ownerId !== user.personId;
     toast.success(`Added ${created.name}`, {
-      description: hidden
-        ? `Customers are private to their owner, so only ${nameOf(v.ownerId)} will see them.`
-        : undefined,
-      action: hidden
-        ? undefined
-        : {
-            label: "Open",
-            onClick: () => navigate({ to: "/people/$id", params: { id: created.id } }),
-          },
+      action: {
+        label: "Open",
+        onClick: () => navigate({ to: "/people/$id", params: { id: created.id } }),
+      },
     });
     onDone();
   };
@@ -221,42 +220,43 @@ function AddPersonForm({
   return (
     <Form {...form}>
       <form onSubmit={form.handleSubmit(onSubmit)} className="grid gap-4" noValidate>
-        <FormField
-          control={form.control}
-          name="path"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>Relationship</FormLabel>
-              <div
-                role="radiogroup"
-                aria-label="Relationship"
-                className="grid grid-cols-2 gap-0.5 rounded-[10px] bg-surface-2 p-[3px]"
-              >
-                {(
-                  [
-                    ["business", "Business team"],
-                    ["customer", "Customer"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    role="radio"
-                    aria-checked={field.value === value}
-                    onClick={() => field.onChange(value)}
-                    className={cn(
-                      "rounded-lg py-1.5 text-[12.5px] font-semibold text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
-                      field.value === value &&
-                        "bg-surface text-foreground shadow-[0_1px_2px_rgba(0,0,0,.08)]",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </FormItem>
-          )}
-        />
+        {canSeeTeam && (
+          <FormField
+            control={form.control}
+            name="path"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Type</FormLabel>
+                <div
+                  role="radiogroup"
+                  aria-label="Person type"
+                  className="grid grid-cols-2 gap-0.5 rounded-[10px] bg-surface-2 p-[3px]"
+                >
+                  {(
+                    [
+                      ["contact", "Contact"],
+                      ["team", "Team member"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={field.value === value}
+                      onClick={() => field.onChange(value)}
+                      className={cn(
+                        "rounded-lg py-1.5 text-[12.5px] font-semibold text-muted-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                        field.value === value && "bg-surface text-foreground shadow-xs",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </FormItem>
+            )}
+          />
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <TextField
@@ -286,11 +286,43 @@ function AddPersonForm({
               </FormItem>
             )}
           />
-          <TextField form={form} name="location" label="Location" placeholder="City, State" />
-          <TextField form={form} name="joinedDate" label="Joined" type="date" />
+          <TextField
+            form={form}
+            name="location"
+            label="Location"
+            placeholder="City, State"
+            className="sm:col-span-2"
+          />
         </div>
 
-        {path === "business" ? (
+        {path === "contact" ? (
+          <div className="grid gap-4 rounded-card border border-line bg-surface-2/50 p-4">
+            <TextField
+              form={form}
+              name="howKnown"
+              label="How you know them"
+              placeholder="e.g. Coffee shop, Church, Neighbor"
+            />
+            <div className="grid gap-2">
+              <span className="text-sm font-medium">List tier</span>
+              <TierPicker value={listTier} onChange={setListTier} label="List tier" allowClear />
+            </div>
+            <div className="grid gap-2">
+              <span className="text-sm font-medium">Heat</span>
+              <RatingPicker value={rating} onChange={setRating} label="Heat" />
+            </div>
+            {owners.length > 1 && (
+              <PersonSelect
+                form={form}
+                name="ownerId"
+                label="Owner"
+                people={owners}
+                nameOf={nameOf}
+                placeholder="Choose who owns this contact"
+              />
+            )}
+          </div>
+        ) : (
           <div className="grid gap-4 rounded-card border border-line bg-surface-2/50 p-4 sm:grid-cols-2">
             <FormField
               control={form.control}
@@ -305,7 +337,7 @@ function AddPersonForm({
                       </SelectTrigger>
                     </FormControl>
                     <SelectContent>
-                      {(["prospect", "apprentice", "ibo"] as const).map((s) => (
+                      {(["apprentice", "ibo"] as const).map((s) => (
                         <SelectItem key={s} value={s}>
                           {STAGE_LABEL[s]}
                         </SelectItem>
@@ -319,59 +351,29 @@ function AddPersonForm({
               form={form}
               name="sponsorId"
               label="Sponsor"
-              people={sponsors}
+              people={owners}
               nameOf={nameOf}
               placeholder="Choose a sponsor"
             />
-            {stage === "prospect" && (
-              <div className="grid gap-2 sm:col-span-2">
-                <span className="text-sm font-medium">How warm are they? (optional)</span>
-                <RatingPicker value={rating} onChange={setRating} />
-              </div>
-            )}
-            {stage !== "prospect" && (
-              <>
-                <TextField form={form} name="iboNumber" label="IBO#" required />
-                <TextField form={form} name="ltdNumber" label="LTD#" required />
-                <TextField
-                  form={form}
-                  name="businessStartDate"
-                  label="Business start date"
-                  type="date"
-                  required={stage === "apprentice"}
-                  max={localDate()}
-                  description={
-                    anniversary
-                      ? anniversary <= localDate()
-                        ? "Their first year is complete, so they'll show as an IBO."
-                        : `Becomes an IBO automatically on ${fullDate(anniversary)}.`
-                      : stage === "apprentice"
-                        ? "Apprentices become IBOs one year after this date."
-                        : undefined
-                  }
-                  className="sm:col-span-2"
-                />
-              </>
-            )}
-          </div>
-        ) : (
-          <div className="grid gap-4 rounded-card border border-line bg-surface-2/50 p-4 sm:grid-cols-2">
-            <PersonSelect
-              form={form}
-              name="ownerId"
-              label="Owner"
-              people={owners}
-              nameOf={nameOf}
-              placeholder="Choose an apprentice or IBO"
-              description="Only the owner sees this customer."
-            />
+            <TextField form={form} name="iboNumber" label="IBO#" required />
+            <TextField form={form} name="ltdNumber" label="LTD#" required />
             <TextField
               form={form}
-              name="monthlyVolume"
-              label="Monthly volume (PV)"
-              type="number"
-              inputMode="decimal"
-              min={0}
+              name="businessStartDate"
+              label="Business start date"
+              type="date"
+              required={stage === "apprentice"}
+              max={localDate()}
+              description={
+                anniversary
+                  ? anniversary <= localDate()
+                    ? "Their first year is complete, so they'll show as an IBO."
+                    : `Becomes an IBO automatically on ${fullDate(anniversary)}.`
+                  : stage === "apprentice"
+                    ? "Apprentices become IBOs one year after this date."
+                    : undefined
+              }
+              className="sm:col-span-2"
             />
           </div>
         )}
@@ -393,7 +395,7 @@ function AddPersonForm({
           <Button type="button" variant="ghost" onClick={onDone}>
             Cancel
           </Button>
-          <Button type="submit">Add person</Button>
+          <Button type="submit">{path === "contact" ? "Add contact" : "Add team member"}</Button>
         </DialogFooter>
       </form>
     </Form>
@@ -449,11 +451,11 @@ function TextField({
   );
 }
 
-/** Fields whose value is sensitive (marked, so the feedback snapshot blacks them out). */
 const FIELD_KIND: Partial<Record<keyof Values, SensitiveKind>> = {
   name: "name",
   email: "email",
   location: "address",
+  howKnown: "note",
   iboNumber: "id-number",
   ltdNumber: "id-number",
 };

@@ -23,7 +23,9 @@ import { useCrmStore, DEFAULT_SETTINGS } from "@/stores/crmStore";
 import { useOpsStore } from "@/stores/opsStore";
 import { useActivityStore } from "@/stores/activityStore";
 import { emptyChat, useChatStore } from "@/data/chat/store";
+import { clearAttachmentCache } from "@/data/chat/attachments";
 import { emptyLibrary, useLibraryStore } from "@/data/library/store";
+import { clearLibraryFileCache } from "@/data/library/files";
 import { useLibraryExtras } from "@/data/library/extras";
 import { emptyPipeline, usePipelineStore } from "@/data/pipeline/store";
 import { emptyCustomerPipeline, useCustomerPipelineStore } from "@/data/customerPipeline/store";
@@ -32,6 +34,7 @@ import { emptyTeam, useTeamStore } from "@/data/team/store";
 import { useHomeLayoutStore } from "@/data/homeLayoutStore";
 import { useStageNamesStore } from "@/data/stageNames/store";
 import { emptyTeamLook, useTeamLookStore } from "@/data/teamLook/store";
+import { emptyUplinePrivacy, useUplinePrivacyStore } from "@/data/uplinePrivacy/store";
 import { setWorkspaceTimezone } from "@/data/workspaceTimezone";
 import { useInheritedStageNames } from "@/data/stageNames/inherited";
 import { ALL_BINDINGS } from "./bindings";
@@ -65,7 +68,13 @@ import {
 import { subscribeChanges, type LiveChange } from "./realtime";
 
 export { whenIdle, serverSide, isBusy } from "./engine";
-export { useRemoteStore, directoryById, type DirectoryEntry, type RsvpCounts } from "./extras";
+export {
+  useRemoteStore,
+  directoryById,
+  type DirectoryEntry,
+  type MonthlySalesTotal,
+  type RsvpCounts,
+} from "./extras";
 export { saveFailed, SAVE_FAILED } from "./feedback";
 
 /** Refetch CRM data this often while the app is open. */
@@ -130,6 +139,11 @@ async function open(person: { personId: string; name: string }, token: number): 
   };
   const onOnline = () =>
     scheduleRefresh(["crm", "chat", "library", "pipeline", "directory", "counts"]);
+  const onBeforeUnload = (e: BeforeUnloadEvent) => {
+    if (!isBusy()) return;
+    e.preventDefault();
+    e.returnValue = "";
+  };
   let lastFocusRefresh = Date.now();
   const timer = setInterval(
     () => scheduleRefresh(["crm", "library", "pipeline", "directory", "counts"]),
@@ -141,6 +155,7 @@ async function open(person: { personId: string; name: string }, token: number): 
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
     window.addEventListener("online", onOnline);
+    window.addEventListener("beforeunload", onBeforeUnload);
   }
 
   current = {
@@ -152,6 +167,7 @@ async function open(person: { personId: string; name: string }, token: number): 
         window.removeEventListener("focus", onFocus);
         document.removeEventListener("visibilitychange", onFocus);
         window.removeEventListener("online", onOnline);
+        window.removeEventListener("beforeunload", onBeforeUnload);
       }
     },
   };
@@ -174,6 +190,9 @@ export function closeRemoteSession(cancelLoading = true): void {
   if (pendingTimer) clearTimeout(pendingTimer);
   pendingTimer = undefined;
   pendingScopes.clear();
+  pendingAttempt = 0;
+  clearAttachmentCache();
+  clearLibraryFileCache();
   suppressed(() => {
     usePeopleStore.setState({ people: [] });
     useEventsStore.setState({ events: [], series: [] });
@@ -200,11 +219,18 @@ export function closeRemoteSession(cancelLoading = true): void {
     useHomeLayoutStore.setState({ layouts: {} });
     useStageNamesStore.setState({ entries: [] });
     useTeamLookStore.setState(emptyTeamLook());
+    useUplinePrivacyStore.setState(emptyUplinePrivacy());
     setWorkspaceTimezone(null);
   });
   useInheritedStageNames.setState({ rows: [] });
   useLibraryExtras.setState({ teasers: [], names: {} });
-  useRemoteStore.setState({ directory: [], rsvpCounts: null, chain: [], phase: "idle" });
+  useRemoteStore.setState({
+    directory: [],
+    rsvpCounts: null,
+    chain: [],
+    salesTotals: [],
+    phase: "idle",
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -228,9 +254,17 @@ function onLiveChange(ch: LiveChange): void {
   } else if (ch.table === "notifications" && ch.type === "INSERT") {
     // The database logged a conversation check-in (contacts) for me.
     if (ch.row.type === "checkin_logged") scheduleRefresh(["crm"]);
-    // Someone asked to see my numbers, or answered my request (share).
-    if (ch.row.type === "stat_request" || ch.row.type === "stat_request_answered")
+    // Someone asked to see my numbers, answered my request (share), or assigned me a card task.
+    if (
+      ch.row.type === "stat_request" ||
+      ch.row.type === "stat_request_answered" ||
+      ch.row.type === "task_assigned"
+    )
       scheduleRefresh(["pipeline"]);
+    // An admin replied or set an outcome on my feedback, or a sender replied back.
+    if (ch.row.type === "feedback_reply" || ch.row.type === "feedback_outcome") {
+      void import("@/data/feedback").then((m) => m.notifyFeedbackChanged());
+    }
   } else if (ch.table === "messages" && ch.type === "INSERT") {
     const author = String(ch.row.author_id ?? "");
     const known =
@@ -247,17 +281,21 @@ function onLiveChange(ch: LiveChange): void {
 type Scope = "crm" | "chat" | "library" | "pipeline" | "directory" | "counts";
 const pendingScopes = new Set<Scope>();
 let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+let pendingAttempt = 0;
 
 /** Refetch some tables soon (debounced; waits for local writes to finish). */
-export function scheduleRefresh(scopes: Scope[], delayMs = 400): void {
+export function scheduleRefresh(scopes: Scope[], delayMs = 400, attempt = 0): void {
   if (!current) return;
   scopes.forEach((s) => pendingScopes.add(s));
+  pendingAttempt = Math.max(pendingAttempt, attempt);
   if (pendingTimer) return;
   pendingTimer = setTimeout(() => {
     pendingTimer = undefined;
     const list = [...pendingScopes];
+    const nextAttempt = pendingAttempt;
     pendingScopes.clear();
-    void refresh(list);
+    pendingAttempt = 0;
+    void refresh(list, nextAttempt);
   }, delayMs);
 }
 
@@ -279,7 +317,7 @@ async function refresh(scopes: Scope[], attempt = 0): Promise<void> {
     if (!current || current.personId !== person) return;
     // Something was edited meanwhile: the fetched rows may predate it. Try again.
     if (localChangeVersion() !== version || isBusy()) {
-      if (attempt < 3) scheduleRefresh(scopes, 1500);
+      if (attempt < 3) scheduleRefresh(scopes, 1500, attempt + 1);
       return;
     }
     if (crm) applyCrm(crm);
@@ -341,6 +379,41 @@ export async function fetchPipelineCounts(
       first_meeting: r.first_meeting,
       first_plan: r.first_plan,
       registered: r.registered,
+    };
+  }
+  return out;
+}
+
+/**
+ * Customer milestones reached per owner (totals only) for people whose numbers
+ * you may see via stat shares or privacy-abstracted summaries. Null when signed out.
+ */
+export async function fetchCustomerCounts(
+  ownerIds: string[],
+  from: string,
+  to: string,
+): Promise<Record<
+  string,
+  Record<"contact" | "first_meeting" | "first_sale" | "on_ditto", number>
+> | null> {
+  const ctx = syncContext();
+  if (!ctx || !ownerIds.length) return ctx ? {} : null;
+  const { data, error } = await ctx.client.rpc("customer_person_counts", {
+    p_owner_ids: ownerIds,
+    p_from: from,
+    p_to: to,
+  });
+  if (error) throw new Error(`customer_person_counts: ${error.message}`);
+  const out: Record<
+    string,
+    Record<"contact" | "first_meeting" | "first_sale" | "on_ditto", number>
+  > = {};
+  for (const r of data ?? []) {
+    out[r.owner_id] = {
+      contact: r.contact,
+      first_meeting: r.first_meeting,
+      first_sale: r.first_sale,
+      on_ditto: r.on_ditto,
     };
   }
   return out;

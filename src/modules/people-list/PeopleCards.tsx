@@ -1,28 +1,32 @@
 import { useRef, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { Check, ChevronRight } from "lucide-react";
-import { PersonAvatar, Sensitive } from "@/components/brand";
+import { Check, ChevronRight, RotateCcw } from "lucide-react";
+import { toast } from "sonner";
+import { PersonAvatar, RatingChip, Sensitive, TierBadge, ToneChip } from "@/components/brand";
+import { Button } from "@/components/ui/button";
+import { toastWithUndo } from "@/components/log/quickLog";
+import { restoreContact } from "@/data";
 import { cn } from "@/lib/utils";
 import { ContactText, FlagChips, RowStageChip } from "./cells";
-import { shortDate, type PersonRow } from "./model";
+import { fmtUsd, type PersonRow } from "./model";
 
 function metaLine(r: PersonRow, viewerId: string): ReactNode {
   const p = r.person;
-  if (p.bizClass === "customer") {
-    const parts = [p.monthlyVolume ? `${p.monthlyVolume} PV a month` : "No volume yet"];
-    if (r.lastSale) parts.push(`bought ${shortDate(r.lastSale.date)}`);
-    return parts.join(" · ");
+  if (r.segment === "contacts") {
+    return (
+      <>
+        {r.customerStatus.label} · {r.recruitingStatus.label} · LTV {fmtUsd(r.spend.ltv)} (
+        {r.spend.monthlyAvgSpend > 0 ? `${fmtUsd(r.spend.monthlyAvgSpend)}/mo` : "$0/mo"})
+      </>
+    );
   }
   const place = p.location ? <Sensitive kind="address">{p.location}</Sensitive> : null;
   if (r.isSelf) return place ? <>{place} · This is you</> : "This is you";
-  const up = r.upline ? (
-    r.upline.id === viewerId ? (
-      "you"
-    ) : (
+  const up =
+    r.upline && r.upline.id !== viewerId ? (
       <Sensitive kind="name">{r.upline.name}</Sensitive>
-    )
-  ) : null;
-  if (!up && !place) return "No sponsor";
+    ) : null;
+  if (!up && !place) return r.upline ? null : "No sponsor";
   return (
     <>
       {up && <>Under {up}</>}
@@ -34,16 +38,9 @@ function metaLine(r: PersonRow, viewerId: string): ReactNode {
 
 const LONG_PRESS_MS = 500;
 
-/**
- * Long press on a card (touch or mouse): fires after half a second without
- * moving. `swallowClick` goes on the list (capture) and eats the click that
- * follows the press: by then the card is a select button, so that click
- * would otherwise untick the person again (or open the profile).
- */
 function useLongPress(onLongPress: ((id: string) => void) | undefined) {
   const timer = useRef<number | null>(null);
   const start = useRef<{ x: number; y: number } | null>(null);
-  /** When the last long press fired (0 = none pending). */
   const fired = useRef(0);
   const cancel = () => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -80,7 +77,6 @@ function useLongPress(onLongPress: ((id: string) => void) | undefined) {
           onPointerCancel: cancel,
           onPointerLeave: cancel,
           onContextMenu: (e: React.MouseEvent) => {
-            // The phone's own long-press menu would cover the list.
             if (fired.current || timer.current !== null) e.preventDefault();
           },
         }
@@ -88,10 +84,6 @@ function useLongPress(onLongPress: ((id: string) => void) | undefined) {
   return { bind, swallowClick };
 }
 
-/**
- * Phone / tablet list (< 1024px). In select mode a tap toggles the row
- * instead of opening it; a long press starts select mode with that person.
- */
 export function PeopleCards({
   rows,
   viewerId,
@@ -107,72 +99,105 @@ export function PeopleCards({
   onToggle: (id: string) => void;
   onLongPress?: (id: string) => void;
 }) {
-  const longPress = useLongPress(onLongPress);
+  const { bind, swallowClick } = useLongPress(selecting ? undefined : onLongPress);
   return (
     <ul
-      className="grid overflow-hidden rounded-card border border-line bg-card"
-      onClickCapture={longPress.swallowClick}
+      className="glass divide-y divide-line overflow-hidden rounded-card border border-line bg-surface"
+      onClickCapture={swallowClick}
     >
       {rows.map((r) => {
         const p = r.person;
-        const checked = selected.has(p.id);
-        const body = (
+        const on = selected.has(p.id);
+        const canSelect = selecting && !r.isSelf;
+        const inner = (
           <>
-            {selecting && (
+            {canSelect ? (
               <span
-                aria-hidden="true"
                 className={cn(
-                  "grid size-[18px] shrink-0 place-items-center rounded-sm border border-primary",
-                  checked && "bg-primary text-primary-foreground",
-                  r.isSelf && "border-line",
+                  "grid size-8 shrink-0 place-items-center rounded-full border-2 transition-colors",
+                  on ? "border-primary bg-primary text-primary-foreground" : "border-track",
                 )}
               >
-                {checked && <Check className="size-3.5" />}
+                {on && <Check className="size-4" strokeWidth={3} />}
               </span>
+            ) : (
+              <PersonAvatar name={p.name} stage={r.stage} />
             )}
-            <PersonAvatar name={p.name} stage={r.stage} />
             <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-center gap-2">
-                <span className="truncate text-[13.5px] font-semibold">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="truncate text-sm font-semibold">
                   <Sensitive kind="name">{p.name}</Sensitive>
                 </span>
-                <RowStageChip row={r} />
+                {r.segment === "team" && <RowStageChip row={r} />}
+                {r.segment === "contacts" && <TierBadge tier={r.listTier} size="xs" />}
+                {r.segment === "contacts" && <RatingChip rating={r.rating} size="xs" />}
+                {r.archived && <ToneChip tone="neutral">Archived</ToneChip>}
               </div>
-              <div className="truncate text-[12px] text-muted-foreground">
+              <p className="mt-0.5 truncate text-xs text-muted-foreground">
                 {metaLine(r, viewerId)}
-              </div>
-              <FlagChips row={r} className="mt-1" />
+              </p>
+              {r.segment === "team" && <FlagChips row={r} className="mt-1.5" />}
             </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {!r.isSelf && <ContactText row={r} compact />}
-              {!selecting && <ChevronRight className="size-4 text-faint" aria-hidden="true" />}
+            <div className="flex shrink-0 items-center gap-2">
+              {!selecting && r.archived && r.canArchive ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="soft"
+                  aria-label={`Restore ${p.name}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const res = restoreContact(p.id);
+                    if (res.ok) {
+                      toastWithUndo(`${p.name} restored`, res.undo, {
+                        undoneMessage: `${p.name} archived again`,
+                      });
+                    } else {
+                      toast.error(res.error);
+                    }
+                  }}
+                >
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                  Restore
+                </Button>
+              ) : (
+                <>
+                  <ContactText row={r} compact />
+                  {!selecting && <ChevronRight className="size-4 text-faint" aria-hidden="true" />}
+                </>
+              )}
             </div>
           </>
         );
         const cls = cn(
-          "flex w-full items-center gap-3 px-3.5 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-          checked && "bg-primary-soft/50",
+          "flex w-full items-center gap-3 px-4 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring",
+          canSelect ? "active:bg-surface-2" : "hover:bg-surface-2/60",
+          canSelect && on && "bg-primary-soft/50",
         );
         return (
-          <li key={p.id} className="border-b border-line last:border-b-0">
+          <li key={p.id}>
             {selecting ? (
               <button
                 type="button"
-                className={cn(cls, r.isSelf && "opacity-60")}
+                disabled={r.isSelf}
                 onClick={() => !r.isSelf && onToggle(p.id)}
-                aria-pressed={checked}
-                aria-disabled={r.isSelf}
+                aria-pressed={r.isSelf ? undefined : on}
+                aria-label={
+                  r.isSelf ? `${p.name} (you)` : `${on ? "Deselect" : "Select"} ${p.name}`
+                }
+                className={cn(cls, r.isSelf && "opacity-50")}
               >
-                {body}
+                {inner}
               </button>
             ) : (
               <Link
                 to="/people/$id"
                 params={{ id: p.id }}
-                className={cn(cls, "select-none active:bg-surface-2 [-webkit-touch-callout:none]")}
-                {...(r.isSelf ? {} : longPress.bind(p.id))}
+                className={cn(cls, "touch-manipulation select-none")}
+                {...(r.isSelf ? undefined : bind(p.id))}
               >
-                {body}
+                {inner}
               </Link>
             )}
           </li>

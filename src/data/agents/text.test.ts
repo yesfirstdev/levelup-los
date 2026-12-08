@@ -15,7 +15,7 @@ describe("the text for the agent", () => {
   const code = "ABCD-EFGH-JKLM-NPQR";
 
   it("equals the plan's block with the connector, code, access and minutes filled in", () => {
-    for (const access of ["write", "read"] as const) {
+    for (const access of ["delete", "write", "read"] as const) {
       const expected = planBlock()
         .replaceAll("{CONNECTOR}", connector)
         .replaceAll("{CODE}", code)
@@ -29,6 +29,9 @@ describe("the text for the agent", () => {
     const write = pairingText({ connector, code, access: "write" });
     expect(write).not.toMatch(/\{(CONNECTOR|CODE|ACCESS|MINUTES)\}/);
     expect(write).toContain("Access: read and change my CRM data");
+    expect(pairingText({ connector, code, access: "delete" })).toContain(
+      "Access: read, change and delete my CRM data",
+    );
     expect(pairingText({ connector, code, access: "read" })).toContain(
       "Access: only read my CRM data",
     );

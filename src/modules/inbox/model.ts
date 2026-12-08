@@ -5,35 +5,45 @@ import {
   CornerUpLeft,
   Eye,
   Flag,
+  ListChecks,
   Megaphone,
   MessageCircle,
+  MessageSquareText,
   SmilePlus,
   Trophy,
   type LucideIcon,
 } from "lucide-react";
 import {
   canOpenPerson,
+  feedbackOutcomeNotificationTitle,
   messagePreview,
+  useCardTaskIndex,
   useChatAccess,
   useChatPeople,
   useConversations,
+  useCurrentUser,
   useEvents,
+  useFeedbackIndex,
   useMessageIndex,
   useNotifications,
   useReports,
   useStatRequests,
   useVisibleDrafts,
   type AnnouncementDraft,
+  type CardBoard,
   type Notification,
   type StatRequest,
 } from "@/data";
+import { dueText } from "@/modules/pipeline/format";
 
 export type InboxTarget =
   | { kind: "chat"; conversationId: string; messageId?: string }
   | { kind: "person"; id: string }
+  | { kind: "card"; board: CardBoard; id: string }
   | { kind: "team" }
   | { kind: "pipeline"; tab?: "conversions" }
-  | { kind: "profile" };
+  | { kind: "profile" }
+  | { kind: "feedback"; feedbackId: string };
 
 export interface InboxRow {
   key: string;
@@ -74,6 +84,7 @@ const quote = (s: string) => (s ? `“${s.length > 90 ? `${s.slice(0, 88)}…` :
 /** The current user's inbox as display rows, newest first. */
 export function useInboxRows(): InboxRow[] {
   const list = useNotifications();
+  const me = useCurrentUser();
   const people = useChatPeople();
   const convs = useConversations();
   const messages = useMessageIndex();
@@ -82,6 +93,11 @@ export function useInboxRows(): InboxRow[] {
   const events = useEvents();
   const access = useChatAccess();
   const statRequests = useStatRequests();
+  const hasFeedbackNotifs = list.some(
+    (n) => n.type === "feedback_reply" || n.type === "feedback_outcome",
+  );
+  const feedbackMap = useFeedbackIndex(hasFeedbackNotifs);
+  const cardTasks = useCardTaskIndex();
 
   return useMemo(() => {
     const title = new Map(convs.map((c) => [c.id, c.title]));
@@ -241,7 +257,67 @@ export function useInboxRows(): InboxRow[] {
               ? `${first(actor)} shared their pipeline numbers with you`
               : `${first(actor)} declined to share their pipeline numbers`,
             sub: ok ? "They show under “Shared with you” in Conversions" : "",
-            target: ok ? { kind: "pipeline", tab: "conversions" } : null,
+            target: ok ? { kind: "pipeline" } : null,
+          });
+          break;
+        }
+        case "feedback_outcome": {
+          const fb = n.refId ? feedbackMap.get(n.refId) : undefined;
+          const status = fb?.status ?? "done";
+          const detail = fb?.outcomeReason ? quote(fb.outcomeReason) : quote(fb?.message ?? "");
+          rows.push({
+            ...base,
+            icon: MessageSquareText,
+            tone:
+              status === "not_doing"
+                ? TONE.neutral
+                : status === "planned"
+                  ? TONE.win
+                  : TONE.contact,
+            title: feedbackOutcomeNotificationTitle(status),
+            sub: detail,
+            target: n.refId ? { kind: "feedback", feedbackId: n.refId } : null,
+          });
+          break;
+        }
+        case "feedback_reply": {
+          const fb = n.refId ? feedbackMap.get(n.refId) : undefined;
+          const isSenderReplyToAdmin = !!me.admin && fb?.senderId !== me.personId;
+          const latestReply = fb?.replies.length ? fb.replies[fb.replies.length - 1] : undefined;
+          const senderLabel = fb?.senderName || actor || "Someone";
+          rows.push({
+            ...base,
+            icon: MessageSquareText,
+            tone: isSenderReplyToAdmin ? TONE.at : TONE.contact,
+            title: isSenderReplyToAdmin
+              ? `${first(senderLabel)} replied on their feedback`
+              : "We replied to your feedback",
+            sub: quote(latestReply?.body ?? fb?.message ?? ""),
+            needsYou: isSenderReplyToAdmin && (fb?.needsAdminReply ?? false),
+            target: n.refId ? { kind: "feedback", feedbackId: n.refId } : null,
+          });
+          break;
+        }
+        case "task_assigned": {
+          const entry = n.refId ? cardTasks.get(n.refId) : undefined;
+          const t = entry?.task;
+          const due = t?.dueDate ? dueText(t.dueDate, t.dueTime) : "";
+          const parts = [
+            t?.done ? "Done" : "",
+            t ? quote(t.title) : "",
+            due ? `Due ${due}` : "",
+          ].filter(Boolean);
+          rows.push({
+            ...base,
+            icon: ListChecks,
+            tone: t?.done ? TONE.neutral : TONE.contact,
+            title: entry?.cardName
+              ? `${first(actor)} assigned you a task on ${entry.cardName}`
+              : `${first(actor)} assigned you a task`,
+            sub: parts.join(" · "),
+            target: entry
+              ? { kind: "card", board: entry.board, id: entry.cardId }
+              : { kind: "pipeline" },
           });
           break;
         }
@@ -279,5 +355,18 @@ export function useInboxRows(): InboxRow[] {
     }
 
     return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [list, people, convs, messages, drafts, reports, events, access, statRequests]);
+  }, [
+    list,
+    me,
+    people,
+    convs,
+    messages,
+    drafts,
+    reports,
+    events,
+    access,
+    statRequests,
+    feedbackMap,
+    cardTasks,
+  ]);
 }

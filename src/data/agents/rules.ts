@@ -44,32 +44,58 @@ export function parseAgentAccess(raw: unknown): AgentAccessInfo {
 }
 
 export const ACCESS_LABEL: Record<AgentAccess, string> = {
-  write: "Can change",
   read: "Read only",
+  write: "Read & change",
+  delete: "Read, change & delete",
 };
 
 /** The tool names an agent can call (supabase/functions/agent/tools.ts), in plain words. */
 const TOOL_LABEL: Record<string, string> = {
   whoami: "Checked who it is connected as",
   list_prospects: "Listed prospects",
+  list_archived_contacts: "Listed archived contacts",
   add_prospect: "Added a prospect",
   update_prospect: "Changed a prospect",
+  archive_contact: "Archived a contact",
+  delete_contact: "Removed a contact",
+  restore_contact: "Restored a contact",
   list_upcoming_events: "Listed upcoming events",
   export_events_ics: "Exported events",
   set_event_answer: "Answered an event",
+  create_event: "Created an event",
+  update_event: "Changed an event",
+  delete_event: "Deleted an event",
   list_team: "Listed the team",
   list_customers: "Listed customers",
   get_person: "Looked up a person",
   update_my_profile: "Changed own profile",
   log_learning: "Logged learning",
   list_learning: "Listed learning",
+  delete_learning: "Deleted a learning entry",
   list_cards: "Listed cards",
   get_card: "Looked up a card",
   list_card_tasks: "Listed card tasks",
   add_card_task: "Added a card task",
   update_card_task: "Changed a card task",
   complete_card_task: "Ticked a card task",
+  delete_card_task: "Deleted a card task",
   add_card_note: "Added a card note",
+  delete_card_note: "Deleted a card note",
+  list_pipeline_columns: "Listed pipeline columns",
+  move_pipeline_card: "Moved a pipeline card",
+  undo_pipeline_move: "Undid a pipeline move",
+  list_customer_columns: "Listed customer columns",
+  move_customer_card: "Moved a customer card",
+  undo_customer_move: "Undid a customer move",
+  add_customer: "Added a customer",
+  update_customer: "Changed a customer",
+  list_sales: "Listed sales",
+  log_sale: "Logged a sale",
+  update_sale: "Changed a sale",
+  delete_sale: "Deleted a sale",
+  log_check_in: "Logged a check-in",
+  list_check_ins: "Listed check-ins",
+  delete_check_in: "Deleted a check-in",
 };
 
 /** A short label for a tool; a name that is not known is shown as it is. */
@@ -91,17 +117,34 @@ export interface AuditEntry {
 
 /**
  * The person's name for the tools that are about one person, nothing for any other tool: an added
- * prospect by the name that was sent (or stored), a changed one by its stored name (the new one, else
- * the one it had), a looked-up person by the name the tool recorded, a card tool by its card's person.
- * A refused call about a person the caller cannot see has no name to show.
+ * prospect by the name that was sent (or stored), a changed/archived/restored one by its stored
+ * name (the new one, else the one it had), a looked-up person, check-in, customer or sale by the
+ * name the tool recorded, a card tool by its card's person. A refused call about a person the
+ * caller cannot see has no name to show.
  */
 export function entryPersonName(e: AuditEntry): string | null {
   const clean = (s: string | null) => (s && s.trim() ? s : null);
   if (e.tool === "add_prospect") return clean(e.newName) ?? clean(e.argsName);
-  if (e.tool === "update_prospect") return clean(e.newName) ?? clean(e.oldName);
-  if (e.tool === "get_person") return clean(e.newName);
-  // The card tools record the card's person (new_values, and old_values for a changed task); the
-  // listing tools are about many cards and record none.
+  if (
+    e.tool === "update_prospect" ||
+    e.tool === "update_customer" ||
+    e.tool === "archive_contact" ||
+    e.tool === "delete_contact" ||
+    e.tool === "restore_contact"
+  )
+    return clean(e.newName) ?? clean(e.oldName);
+  if (
+    e.tool === "get_person" ||
+    e.tool === "add_customer" ||
+    e.tool === "log_check_in" ||
+    e.tool === "delete_check_in" ||
+    e.tool === "log_sale" ||
+    e.tool === "update_sale" ||
+    e.tool === "delete_sale"
+  )
+    return clean(e.newName) ?? clean(e.oldName);
+  // The card tools record the card's person (new_values, and old_values for a changed/deleted task or move);
+  // the listing tools are about many cards and record none.
   if (CARD_PERSON_TOOLS.includes(e.tool)) return clean(e.newName) ?? clean(e.oldName);
   return null;
 }
@@ -112,8 +155,48 @@ const CARD_PERSON_TOOLS = [
   "add_card_task",
   "update_card_task",
   "complete_card_task",
+  "delete_card_task",
   "add_card_note",
+  "delete_card_note",
+  "move_pipeline_card",
+  "undo_pipeline_move",
+  "move_customer_card",
+  "undo_customer_move",
 ];
+
+/** Quick-duration presets for the time-boxed downline write/delete grant (max 4 hours). */
+export const DOWNLINE_GRANT_PRESETS = [
+  { minutes: null, label: "Off" },
+  { minutes: 15, label: "15 min" },
+  { minutes: 60, label: "1 hour" },
+  { minutes: 240, label: "4 hours" },
+] as const;
+
+/** Whether a connection's temporary downline write/delete grant is currently active. */
+export function isDownlineGrantActive(
+  until: string | null | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (!until) return false;
+  const ms = Date.parse(until);
+  return !Number.isNaN(ms) && ms > now;
+}
+
+/** Human-readable remaining time for an active downline grant, or null when inactive/expired. */
+export function downlineGrantRemaining(
+  until: string | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  if (!until) return null;
+  const ms = Date.parse(until);
+  if (Number.isNaN(ms) || ms <= now) return null;
+  const mins = Math.ceil((ms - now) / 60_000);
+  if (mins <= 1) return "1 min remaining";
+  if (mins < 60) return `${mins} min remaining`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}m remaining` : `${h}h remaining`;
+}
 
 /** A call the connector or a tool turned down, or one that failed (the connector writes these prefixes). */
 export function isRefusal(result: string): boolean {

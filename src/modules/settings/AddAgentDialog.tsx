@@ -9,8 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
+import { cn } from "@/lib/utils";
 import {
   CONNECTOR_URL,
   createAgentPairing,
@@ -18,7 +17,8 @@ import {
   type AgentConnection,
   type Pairing,
 } from "@/data/agents/api";
-import { pairingText } from "@/data/agents/text";
+import { ACCESS_LABEL } from "@/data/agents/rules";
+import { pairingText, type AgentAccess } from "@/data/agents/text";
 import { watchFor } from "@/data/agents/watch";
 
 /**
@@ -52,6 +52,8 @@ export function AddAgentDialog({
     </Dialog>
   );
 }
+
+const ACCESS_TIERS: readonly AgentAccess[] = ["read", "write", "delete"];
 
 function AddAgentBody({
   first,
@@ -87,11 +89,12 @@ function AddAgentBody({
 
   useEffect(() => () => clearTimeout(copiedTimer.current), []);
 
-  async function setReadOnly(on: boolean) {
+  async function selectAccess(access: AgentAccess) {
+    if (access === pairing.access) return;
     const n = ++requests.current;
     setBusy(true);
     try {
-      const next = await createAgentPairing(on ? "read" : "write");
+      const next = await createAgentPairing(access);
       if (n === requests.current) setPairing(next);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : String(e));
@@ -144,17 +147,33 @@ function AddAgentBody({
         </>
       ) : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Switch
-                id="agent-read-only"
-                checked={pairing.access === "read"}
-                disabled={busy}
-                onCheckedChange={(on) => void setReadOnly(on)}
-              />
-              <Label htmlFor="agent-read-only" className="text-[13px] font-semibold">
-                Read only
-              </Label>
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div
+              role="radiogroup"
+              aria-label="Access level"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {ACCESS_TIERS.map((tier) => {
+                const selected = pairing.access === tier;
+                return (
+                  <button
+                    key={tier}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={busy}
+                    onClick={() => void selectAccess(tier)}
+                    className={cn(
+                      "cursor-pointer rounded-md border px-2.5 py-1.5 text-[12.5px] font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50",
+                      selected
+                        ? "border-primary bg-primary-soft text-primary-ink"
+                        : "border-line bg-surface-2 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {ACCESS_LABEL[tier]}
+                  </button>
+                );
+              })}
             </div>
             <Button type="button" onClick={() => void copy()}>
               {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}

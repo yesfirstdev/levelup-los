@@ -5,9 +5,12 @@ import { toast } from "sonner";
 import { Pencil, Trash2, X } from "lucide-react";
 import {
   bizClassLabel,
+  canSeeTags,
   effectiveBizClass,
+  isContact,
   missingRequiredFields,
   removePerson,
+  tagsPatch,
   updatePerson,
   useCurrentUser,
   useCustomerCounts,
@@ -15,10 +18,22 @@ import {
   usePerson,
   useSponsorChain,
   useVisibleTeam,
+  visibleTags,
+  type ContactRating,
   type CrmPerson,
+  type ListTier,
   type PipelineStage,
 } from "@/data";
-import { PhoneInput, SectionCard, StageChip, Sensitive } from "@/components/brand";
+import {
+  LIST_TIER_LABEL,
+  PhoneInput,
+  RatingChip,
+  RatingPicker,
+  SectionCard,
+  Sensitive,
+  StageChip,
+  TierPicker,
+} from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -42,22 +57,22 @@ import {
 } from "@/components/ui/alert-dialog";
 import { cn } from "@/lib/utils";
 import { displayPhone } from "@/lib/phone";
-import { fmtDate, fmtMoney } from "./format";
-
 import { type SensitiveKind, sensitive } from "@/lib/sensitive";
+import { fmtDate } from "./format";
+
 export interface DetailsPermissions {
   /** Edit anything at all (contact fields, notes, tags). */
   canEdit: boolean;
-  /** Change stage and sponsor (not on your own profile). */
+  /** Change stage and sponsor (Team members only, never self). */
   canEditStage: boolean;
-  /** Edit IBO#, LTD# and dates (not for candidates). */
+  /** Edit IBO#, LTD# and business start date (not for candidates). */
   canEditIds: boolean;
   canDelete: boolean;
 }
 
 /**
- * Read-only details by default; "Edit" switches to a form. Deleting the
- * person is in the profile's ⋯ menu (DeletePersonDialog below).
+ * Read-only details by default; "Edit" switches to a form when `perms.canEdit`
+ * is true. Manual Joined date is omitted everywhere.
  */
 export function DetailsTab({
   person,
@@ -70,9 +85,10 @@ export function DetailsTab({
   editing: boolean;
   setEditing: (v: boolean) => void;
 }) {
+  const activeEditing = editing && perms.canEdit;
   return (
     <div className="grid gap-4">
-      {editing ? (
+      {activeEditing ? (
         <DetailsForm person={person} perms={perms} onDone={() => setEditing(false)} />
       ) : (
         <DetailsView person={person} canEdit={perms.canEdit} onEdit={() => setEditing(true)} />
@@ -91,24 +107,23 @@ function DetailsView({
   onEdit: () => void;
 }) {
   const sponsor = usePerson(person.sponsorId ?? undefined);
-  const owner = usePerson(person.ownerId ?? undefined);
-  const isCustomer = person.bizClass === "customer";
+  const me = useCurrentUser();
+  const owner = usePerson(person.ownerId ?? person.sponsorId ?? undefined);
+  const contactPerson = isContact(person);
   const missing = new Set(missingRequiredFields(person));
   const required = (k: string) =>
     missing.has(k) ? <span className="font-semibold text-warn-ink">Missing</span> : undefined;
 
-  const rows: [string, React.ReactNode][] = isCustomer
+  const rows: [string, React.ReactNode][] = contactPerson
     ? [
         ["Name", <Sensitive kind="name">{person.name}</Sensitive>],
         [
           "Owner",
           owner ? <PersonLink p={owner} /> : (required("owner") ?? "Someone outside your team"),
         ],
-        [
-          "Monthly volume",
-          person.monthlyVolume ? `${fmtMoney(person.monthlyVolume)} a month` : undefined,
-        ],
-        ["Customer since", fmtDate(person.joinedDate, { year: true })],
+        ["List tier", person.listTier ? LIST_TIER_LABEL[person.listTier] : undefined],
+        ["Heat", person.rating ? <RatingChip rating={person.rating} /> : undefined],
+        ["How you know them", sens("note", person.howKnown)],
         ["Phone", sens("phone", displayPhone(person.phone))],
         ["Email", sens("email", person.email)],
         ["Location", sens("address", person.location)],
@@ -120,21 +135,12 @@ function DetailsView({
           "Sponsor",
           sponsor ? <PersonLink p={sponsor} /> : person.sponsorId ? "Your upline" : undefined,
         ],
-        // IDs and start date only matter once someone starts a business.
-        ...(person.bizClass !== "prospect" ||
-        person.iboNumber ||
-        person.ltdNumber ||
-        person.businessStartDate
-          ? ([
-              ["IBO#", sens("id-number", person.iboNumber) || required("iboNumber")],
-              ["LTD#", sens("id-number", person.ltdNumber) || required("ltdNumber")],
-              [
-                "Business start date",
-                fmtDate(person.businessStartDate, { year: true }) || required("businessStartDate"),
-              ],
-            ] as [string, React.ReactNode][])
-          : []),
-        ["Joined", fmtDate(person.joinedDate, { year: true })],
+        ["IBO#", sens("id-number", person.iboNumber) || required("iboNumber")],
+        ["LTD#", sens("id-number", person.ltdNumber) || required("ltdNumber")],
+        [
+          "Business start date",
+          fmtDate(person.businessStartDate, { year: true }) || required("businessStartDate"),
+        ],
         ["Phone", sens("phone", displayPhone(person.phone))],
         ["Email", sens("email", person.email)],
         ["Location", sens("address", person.location)],
@@ -164,14 +170,16 @@ function DetailsView({
           </div>
         ))}
       </dl>
-      <div className="grid gap-1.5 border-t border-line pt-3 text-[13px]">
-        <span className="text-muted-foreground">Tags</span>
-        {person.tags?.length ? (
-          <TagList tags={person.tags} />
-        ) : (
-          <span className="text-faint">No tags</span>
-        )}
-      </div>
+      {canSeeTags(person, me.personId) && (
+        <div className="grid gap-1.5 border-t border-line pt-3 text-[13px]">
+          <span className="text-muted-foreground">Tags</span>
+          {person.tags?.length ? (
+            <TagList tags={person.tags} />
+          ) : (
+            <span className="text-faint">No tags</span>
+          )}
+        </div>
+      )}
       <div className="grid gap-1.5 border-t border-line pt-3 text-[13px]">
         <span className="text-muted-foreground">Notes</span>
         {person.notes ? (
@@ -182,7 +190,7 @@ function DetailsView({
           <span className="text-faint">No notes</span>
         )}
       </div>
-      {!isCustomer && (person.stageHistory?.length ?? 0) > 0 && (
+      {!contactPerson && (person.stageHistory?.length ?? 0) > 0 && (
         <div className="grid gap-1.5 border-t border-line pt-3 text-[13px]">
           <span className="text-muted-foreground">Stage history</span>
           <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
@@ -206,7 +214,6 @@ function DetailsView({
   );
 }
 
-/** A value wrapped as sensitive for the snapshot, or nothing when there is none. */
 function sens(kind: SensitiveKind, value: string | null | undefined): React.ReactNode {
   return value ? <Sensitive kind={kind}>{value}</Sensitive> : undefined;
 }
@@ -229,6 +236,7 @@ export function TagList({ tags, onRemove }: { tags: string[]; onRemove?: (t: str
       {tags.map((t) => (
         <li
           key={t}
+          data-tag={t}
           className="inline-flex items-center gap-1 rounded-full bg-surface-2 px-2.5 py-0.5 text-[11.5px] font-semibold text-muted-foreground"
         >
           {t}
@@ -248,7 +256,7 @@ export function TagList({ tags, onRemove }: { tags: string[]; onRemove?: (t: str
   );
 }
 
-const STAGES: PipelineStage[] = ["prospect", "apprentice", "ibo"];
+const STAGES: PipelineStage[] = ["apprentice", "ibo"];
 
 function DetailsForm({
   person,
@@ -259,8 +267,10 @@ function DetailsForm({
   perms: DetailsPermissions;
   onDone: () => void;
 }) {
-  const isCustomer = person.bizClass === "customer";
+  const contactPerson = isContact(person);
   const router = useRouter();
+  const me = useCurrentUser();
+  const showTags = canSeeTags(person, me.personId);
   const team = useVisibleTeam();
   const downline = useDownline(person.id);
   const sponsorOptions = useMemo(() => {
@@ -269,27 +279,28 @@ function DetailsForm({
   }, [team, downline, person.id]);
   const sponsorKnown = !person.sponsorId || sponsorOptions.some((p) => p.id === person.sponsorId);
 
+  const [listTier, setListTier] = useState<ListTier | null>(person.listTier ?? null);
+  const [rating, setRating] = useState<ContactRating | null>(person.rating ?? null);
   const [f, setF] = useState({
     name: person.name,
-    stage: (isCustomer ? "prospect" : person.bizClass) as PipelineStage,
+    stage: (contactPerson ? "apprentice" : effectiveBizClass(person)) as PipelineStage,
     sponsorId: person.sponsorId ?? "none",
+    howKnown: person.howKnown ?? "",
     location: person.location ?? "",
     iboNumber: person.iboNumber ?? "",
     ltdNumber: person.ltdNumber ?? "",
-    joinedDate: person.joinedDate ?? "",
     businessStartDate: person.businessStartDate ?? "",
     email: person.email ?? "",
     phone: person.phone ?? "",
-    monthlyVolume: person.monthlyVolume?.toString() ?? "",
     notes: person.notes ?? "",
   });
-  const [tags, setTags] = useState<string[]>(person.tags ?? []);
+  const [tags, setTags] = useState<string[]>(visibleTags(person, me.personId));
   const [tagDraft, setTagDraft] = useState("");
   const set =
     (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
       setF((s) => ({ ...s, [k]: e.target.value }));
 
-  const needsIds = !isCustomer && (f.stage === "ibo" || f.stage === "apprentice");
+  const needsIds = !contactPerson && (f.stage === "ibo" || f.stage === "apprentice");
 
   const addTag = () => {
     const t = tagDraft.trim();
@@ -307,20 +318,18 @@ function DetailsForm({
       email: opt(f.email),
       phone: opt(f.phone),
       notes: opt(f.notes),
-      tags: tags.length ? tags : undefined,
+      ...tagsPatch(person, me.personId, tags),
     };
-    if (perms.canEditIds) {
-      patch.joinedDate = opt(f.joinedDate);
-      if (!isCustomer) {
-        patch.iboNumber = opt(f.iboNumber);
-        patch.ltdNumber = opt(f.ltdNumber);
-        patch.businessStartDate = opt(f.businessStartDate);
-      } else {
-        const vol = Number(f.monthlyVolume);
-        patch.monthlyVolume = f.monthlyVolume.trim() && Number.isFinite(vol) ? vol : undefined;
-      }
+    if (contactPerson) {
+      patch.listTier = listTier ?? undefined;
+      patch.rating = rating ?? undefined;
+      patch.howKnown = opt(f.howKnown);
+    } else if (perms.canEditIds) {
+      patch.iboNumber = opt(f.iboNumber);
+      patch.ltdNumber = opt(f.ltdNumber);
+      patch.businessStartDate = opt(f.businessStartDate);
     }
-    if (perms.canEditStage && !isCustomer) {
+    if (perms.canEditStage && !contactPerson) {
       if (f.stage !== person.bizClass || f.stage !== person.pipelineStage) {
         patch.bizClass = f.stage;
         patch.pipelineStage = f.stage;
@@ -328,7 +337,6 @@ function DetailsForm({
       patch.sponsorId = f.sponsorId === "none" ? null : f.sponsorId;
     }
     updatePerson(person.id, patch);
-    // Re-run the route loader so the tab title shows the new name.
     if (patch.name !== person.name) void router.invalidate();
     toast.success("Details saved");
     onDone();
@@ -347,53 +355,74 @@ function DetailsForm({
               required
             />
           </Field>
-          {!isCustomer && (
-            <Field
-              label="Stage"
-              id="d-stage"
-              hint={!perms.canEditStage ? "Your sponsor updates your stage" : undefined}
-            >
-              <Select
-                value={f.stage}
-                onValueChange={(v) => setF((s) => ({ ...s, stage: v as PipelineStage }))}
-                disabled={!perms.canEditStage}
+          {contactPerson ? (
+            <>
+              <Field label="How you know them" id="d-how-known">
+                <Input
+                  id="d-how-known"
+                  {...sensitive("note")}
+                  maxLength={120}
+                  value={f.howKnown}
+                  onChange={set("howKnown")}
+                  placeholder="Coffee shop, Church, Neighbor…"
+                />
+              </Field>
+              <div className="grid content-start gap-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">List tier</span>
+                <TierPicker value={listTier} onChange={setListTier} label="List tier" allowClear />
+              </div>
+              <div className="grid content-start gap-1.5">
+                <span className="text-xs font-semibold text-muted-foreground">Heat</span>
+                <RatingPicker value={rating} onChange={setRating} label="Heat" />
+              </div>
+            </>
+          ) : (
+            <>
+              <Field
+                label="Stage"
+                id="d-stage"
+                hint={!perms.canEditStage ? "Your sponsor updates your stage" : undefined}
               >
-                <SelectTrigger id="d-stage">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {STAGES.map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {bizClassLabel[s]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
-          {!isCustomer && (
-            <Field label="Sponsor" id="d-sponsor">
-              <Select
-                value={f.sponsorId}
-                onValueChange={(v) => setF((s) => ({ ...s, sponsorId: v }))}
-                disabled={!perms.canEditStage}
-              >
-                <SelectTrigger id="d-sponsor">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No sponsor</SelectItem>
-                  {!sponsorKnown && person.sponsorId && (
-                    <SelectItem value={person.sponsorId}>Your upline</SelectItem>
-                  )}
-                  {sponsorOptions.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      <Sensitive kind="name">{p.name}</Sensitive>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
+                <Select
+                  value={f.stage}
+                  onValueChange={(v) => setF((s) => ({ ...s, stage: v as PipelineStage }))}
+                  disabled={!perms.canEditStage}
+                >
+                  <SelectTrigger id="d-stage">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {STAGES.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {bizClassLabel[s]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="Sponsor" id="d-sponsor">
+                <Select
+                  value={f.sponsorId}
+                  onValueChange={(v) => setF((s) => ({ ...s, sponsorId: v }))}
+                  disabled={!perms.canEditStage}
+                >
+                  <SelectTrigger id="d-sponsor">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No sponsor</SelectItem>
+                    {!sponsorKnown && person.sponsorId && (
+                      <SelectItem value={person.sponsorId}>Your upline</SelectItem>
+                    )}
+                    {sponsorOptions.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        <Sensitive kind="name">{p.name}</Sensitive>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </>
           )}
           <Field label="Phone" id="d-phone">
             <PhoneInput
@@ -420,7 +449,7 @@ function DetailsForm({
               placeholder="City, State"
             />
           </Field>
-          {!isCustomer && (
+          {!contactPerson && (
             <>
               <Field
                 label={`IBO#${needsIds ? " (required)" : ""}`}
@@ -471,54 +500,39 @@ function DetailsForm({
               </Field>
             </>
           )}
-          {isCustomer && (
-            <Field label="Monthly volume ($)" id="d-vol">
-              <Input
-                id="d-vol"
-                type="number"
-                min={0}
-                inputMode="decimal"
-                value={f.monthlyVolume}
-                onChange={set("monthlyVolume")}
-                disabled={!perms.canEditIds}
-              />
-            </Field>
-          )}
-          <Field label={isCustomer ? "Customer since" : "Joined date"} id="d-joined">
-            <Input
-              id="d-joined"
-              type="date"
-              value={f.joinedDate}
-              onChange={set("joinedDate")}
-              disabled={!perms.canEditIds}
-            />
-          </Field>
         </div>
 
-        <Field label="Tags" id="d-tag">
-          <div className="grid gap-2">
-            {tags.length > 0 && (
-              <TagList tags={tags} onRemove={(t) => setTags(tags.filter((x) => x !== t))} />
-            )}
-            <div className="flex gap-2">
-              <Input
-                id="d-tag"
-                value={tagDraft}
-                onChange={(e) => setTagDraft(e.target.value)}
-                placeholder="Add a tag, e.g. Bilingual"
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    addTag();
-                  }
-                }}
-              />
-              <Button type="button" variant="outline" onClick={addTag} disabled={!tagDraft.trim()}>
-                Add
-              </Button>
+        {showTags && (
+          <Field label="Tags" id="d-tag">
+            <div className="grid gap-2">
+              {tags.length > 0 && (
+                <TagList tags={tags} onRemove={(t) => setTags(tags.filter((x) => x !== t))} />
+              )}
+              <div className="flex gap-2">
+                <Input
+                  id="d-tag"
+                  value={tagDraft}
+                  onChange={(e) => setTagDraft(e.target.value)}
+                  placeholder="Add a tag, e.g. Bilingual"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addTag();
+                    }
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={addTag}
+                  disabled={!tagDraft.trim()}
+                >
+                  Add
+                </Button>
+              </div>
             </div>
-          </div>
-        </Field>
+          </Field>
+        )}
 
         <Field label="Notes" id="d-notes">
           <Textarea
@@ -569,10 +583,6 @@ function Field({
   );
 }
 
-/**
- * "Delete Anita Patel?" confirmation, opened from the profile's ⋯ menu. Says
- * what moves where (their downline and customers go to their sponsor).
- */
 export function DeletePersonDialog({
   person,
   open,
@@ -588,7 +598,7 @@ export function DeletePersonDialog({
   const downline = useDownline(person.id, { directOnly: true });
   const customers = useCustomerCounts()[person.id] ?? 0;
   const chain = useSponsorChain(person.id, 1);
-  const customer = person.bizClass === "customer";
+  const contactPerson = isContact(person);
   const sponsor = chain[0]?.id === person.sponsorId ? chain[0] : undefined;
   const heir = !person.sponsorId
     ? null
@@ -598,9 +608,9 @@ export function DeletePersonDialog({
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const moves = [
     downline.length > 0 && plural(downline.length, "person they sponsor", "people they sponsor"),
-    customers > 0 && plural(customers, "customer", "customers"),
+    customers > 0 && plural(customers, "contact", "contacts"),
   ].filter(Boolean);
-  const consequences = customer
+  const consequences = contactPerson
     ? "Their check-ins and purchases stop showing anywhere."
     : [
         moves.length > 0 &&
@@ -619,7 +629,7 @@ export function DeletePersonDialog({
             Delete <Sensitive kind="name">{person.name}</Sensitive>?
           </AlertDialogTitle>
           <AlertDialogDescription>
-            Removes their profile from your {customer ? "customers" : "team list"} for good.{" "}
+            Removes their profile from your {contactPerson ? "contacts" : "team list"} for good.{" "}
             {consequences} This can't be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>

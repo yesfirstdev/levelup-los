@@ -65,8 +65,11 @@ describe("pipeline seed", () => {
     }
   });
 
-  it("keeps Jamal's branch as the integration tests expect (20 people, with Tasha)", () => {
-    expect(visibleIdSet(people, { personId: "4", role: "apprentice" }).size).toBe(20);
+  it("keeps Jamal's branch as the integration tests expect (20 core + Tasha & unified contacts = 49)", () => {
+    const ids = visibleIdSet(people, { personId: "4", role: "apprentice" });
+    expect(ids.size).toBe(49);
+    const core = [...ids].filter((id) => !id.startsWith("le-") && id !== "c11");
+    expect(core).toHaveLength(20);
   });
 
   it("business people have unique names", () => {

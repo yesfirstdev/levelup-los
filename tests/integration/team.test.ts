@@ -66,11 +66,11 @@ afterAll(async () => {
 });
 
 describe("deputies, switches and the admin flag", () => {
-  it("Marcus (Maria's deputy) loads Maria's team but not her customers", async () => {
+  it("Marcus (Maria's deputy) loads Maria's team and contacts under open default", async () => {
     const snap = await fetchSnapshot(await login("marcus"), "6");
     const ids = new Set(snap.crm.people.map((p) => p.id));
     expect(ids.has("1") && ids.has("4") && ids.has("700")).toBe(true);
-    expect(ids.has("c1")).toBe(false);
+    expect(ids.has("c1")).toBe(true);
     expect(snap.crm.team.deputies).toEqual([
       expect.objectContaining({ leaderId: "1", deputyId: "6" }),
     ]);
@@ -149,7 +149,7 @@ describe("deputies, switches and the admin flag", () => {
     const anita = await login("anita");
     const before = await fetchSnapshot(anita, "2");
     expect(before.crm.people.some((p) => p.id === "1")).toBe(true);
-    expect(before.crm.people.some((p) => p.id === "c1")).toBe(false);
+    expect(before.crm.people.some((p) => p.id === "c1")).toBe(true);
     const row = await anita.from("deputies").select("added_by").eq("deputy_id", "2").single();
     expect(row.data).toEqual({ added_by: "1" });
 

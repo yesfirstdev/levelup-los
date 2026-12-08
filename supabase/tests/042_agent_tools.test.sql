@@ -92,12 +92,12 @@ insert into public.events (id, workspace_id, name, category_id, date, end_date, 
   ('agex', 'agw', 'Running now', 'agw-conference', current_date - 1, current_date + 1, null),
   ('agep', 'agw', 'Last month', 'agw-conference', current_date - 30, null, null);
 insert into public.feature_switches (workspace_id, feature, enabled) values ('agw', 'agents', true);
-insert into public.agent_connections (id, user_id, person_id, workspace_id, label, key_hash, access, revoked_at) values
-  (pg_temp.conn(1), '00000000-0000-4000-8000-0000000a9002', 'aga', 'agw', 'Alex write', pg_temp.hash('key-1'), 'write', null),
-  (pg_temp.conn(2), '00000000-0000-4000-8000-0000000a9002', 'aga', 'agw', 'Alex read', pg_temp.hash('key-2'), 'read', null),
-  (pg_temp.conn(3), '00000000-0000-4000-8000-0000000a9003', 'agb', 'agw', 'Bea write', pg_temp.hash('key-3'), 'write', null),
-  (pg_temp.conn(4), '00000000-0000-4000-8000-0000000a9001', 'agl', 'agw', 'Lena write', pg_temp.hash('key-4'), 'write', null),
-  (pg_temp.conn(5), '00000000-0000-4000-8000-0000000a9002', 'aga', 'agw', 'Alex old', pg_temp.hash('key-5'), 'write', now() - interval '1 day');
+insert into public.agent_connections (id, user_id, person_id, workspace_id, label, key_hash, access, revoked_at, downline_write_until) values
+  (pg_temp.conn(1), '00000000-0000-4000-8000-0000000a9002', 'aga', 'agw', 'Alex write', pg_temp.hash('key-1'), 'write', null, null),
+  (pg_temp.conn(2), '00000000-0000-4000-8000-0000000a9002', 'aga', 'agw', 'Alex read',  pg_temp.hash('key-2'), 'read',  null, null),
+  (pg_temp.conn(3), '00000000-0000-4000-8000-0000000a9003', 'agb', 'agw', 'Bea write',  pg_temp.hash('key-3'), 'write', null, null),
+  (pg_temp.conn(4), '00000000-0000-4000-8000-0000000a9001', 'agl', 'agw', 'Lena write', pg_temp.hash('key-4'), 'write', null, now() + interval '4 hours'),
+  (pg_temp.conn(5), '00000000-0000-4000-8000-0000000a9002', 'aga', 'agw', 'Alex old',   pg_temp.hash('key-5'), 'write', now() - interval '1 day', null);
 
 select pg_temp.pretend_connector_session();
 create function pg_temp.audits(p_conn int) returns int language sql as $$
@@ -167,7 +167,7 @@ select is((select count(*)::int from unnest(array['biz_class', 'sponsor_id', 'pi
             where public.agent_update_prospect('agp1', jsonb_build_object(k, 'x')) ->> 'error' is null), 0,
   'stage, sponsor, IBO#, LTD#, start date and every other field outside the whitelist are rejected');
 select is((select public.agent_update_prospect('agp1', '{"biz_class": "ibo"}'::jsonb) ->> 'error'),
-  'Only name, phone, email, location and notes can be changed; "biz_class" cannot. Nothing was changed.', 'with a clear message');
+  'Only name, phone, email, location, notes, list_tier, rating and how_known can be changed; "biz_class" cannot. Nothing was changed.', 'with a clear message');
 select is((select public.agent_update_prospect('agp1', '{"notes": "sneaky", "sponsor_id": "agl"}'::jsonb) ->> 'error' is not null), true,
   'one bad key rejects the whole patch');
 select is((select pg_temp.person_row('agp1')), 'Patricia One|~|pat@agent.test|Austin|called, call back Friday|prospect|aga|prospect'::text,

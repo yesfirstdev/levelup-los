@@ -16,7 +16,7 @@
  */
 import { addDays, addYears, differenceInCalendarDays, subYears } from "date-fns";
 import { daysFromToday, localDate, parseDate } from "@/lib/dates";
-import type { BizClass, CrmPerson, PipelineStage } from "@/stores/peopleStore";
+import type { CrmPerson, PipelineStage } from "@/stores/peopleStore";
 import type { CrmEvent } from "@/stores/eventsStore";
 import type { Attendance, MissedEventNote } from "@/stores/attendanceStore";
 import type { Contact, Learning, LearningGoal, Sale } from "@/stores/crmStore";
@@ -24,23 +24,30 @@ import type { GrowthMilestoneCode, MilestoneMark, PvOverride } from "./growth/ty
 import { registeredOn } from "./growth/engine";
 import type { ActivityEvent } from "@/stores/activityStore";
 import type { Logistics, SharedCost } from "@/stores/opsStore";
-import { pipelineSeedPeople } from "./pipeline/seedPeople";
+import { pipelineSeedPeople, pipelineSeedPlan } from "./pipeline/seedPeople";
+import { buildUnifiedCustomerContacts } from "./customerPipeline/seedContacts";
 import { starterCategoryId as cat, type StarterKey } from "./eventCategories/rules";
 
 /** Bump to reset every persisted store to a fresh seed on next load. */
-export const SEED_VERSION = 16; // 16: event categories (events have categoryId, not type)
+export const SEED_VERSION = 18; // 18: unified Contacts without list_entries, archive fields, upline privacy & revisit timers
 
-const ago = (n: number) => daysFromToday(-n);
-const ahead = (n: number) => daysFromToday(n);
+function ago(n: number) {
+  return daysFromToday(-n);
+}
+function ahead(n: number) {
+  return daysFromToday(n);
+}
 /** ISO timestamp `n` days ago at a given local hour. */
-const tsAgo = (n: number, hour = 10) => {
+function tsAgo(n: number, hour = 10) {
   const d = addDays(new Date(), -n);
   d.setHours(hour, 0, 0, 0);
   return d.toISOString();
-};
+}
 
 /** Start date that puts an apprentice's 1-year anniversary `n` days from today. */
-const anniversaryIn = (n: number) => localDate(subYears(addDays(new Date(), n), 1));
+function anniversaryIn(n: number) {
+  return localDate(subYears(addDays(new Date(), n), 1));
+}
 
 // Small deterministic PRNG so generated people/contacts are stable across loads.
 function makeRng(seed: number) {
@@ -59,23 +66,25 @@ function makeRng(seed: number) {
 
 type P = Omit<CrmPerson, "stageHistory">;
 
-const biz = (
+function biz(
   id: string,
   name: string,
-  bizClass: Exclude<BizClass, "customer">,
+  bizClass: PipelineStage,
   sponsorId: string | null,
   extra: Partial<CrmPerson> = {},
-): P => ({
-  id,
-  name,
-  bizClass,
-  sponsorId,
-  pipelineStage: bizClass,
-  ...(bizClass !== "prospect"
-    ? { iboNumber: `IBO-${1000 + Number(id)}`, ltdNumber: "LTD-501" }
-    : {}),
-  ...extra,
-});
+): P {
+  return {
+    id,
+    name,
+    bizClass,
+    sponsorId,
+    pipelineStage: bizClass,
+    ...(bizClass !== "prospect"
+      ? { iboNumber: `IBO-${1000 + Number(id)}`, ltdNumber: "LTD-501" }
+      : {}),
+    ...extra,
+  };
+}
 
 export function seedPeople(): CrmPerson[] {
   const people: P[] = [
@@ -212,8 +221,7 @@ export function seedPeople(): CrmPerson[] {
       } while (used.has(name));
       used.add(name);
       const r = rng();
-      const bizClass: Exclude<BizClass, "customer"> =
-        r < 0.35 ? "ibo" : r < 0.6 ? "apprentice" : "prospect";
+      const bizClass: PipelineStage = r < 0.35 ? "ibo" : r < 0.6 ? "apprentice" : "prospect";
       const sponsorId = pool[Math.floor(rng() * pool.length)];
       const startDate =
         bizClass === "apprentice"
@@ -267,11 +275,40 @@ export function seedPeople(): CrmPerson[] {
     }),
   );
 
-  return people.map((p) => ({
-    ...p,
-    ...(DITTO_SINCE[p.id] !== undefined ? { dittoSince: ago(DITTO_SINCE[p.id]) } : {}),
-    stageHistory: p.pipelineStage ? stageHistoryFor(p) : undefined,
-  }));
+  const planPlacements = new Map(pipelineSeedPlan().placements.map((pl) => [pl.personId, pl]));
+  const TIERS = ["A", "B", "C"] as const;
+  const basePeople: CrmPerson[] = people.map((p, i) => {
+    const withDitto = {
+      ...p,
+      ...(DITTO_SINCE[p.id] !== undefined ? { dittoSince: ago(DITTO_SINCE[p.id]) } : {}),
+      stageHistory: p.pipelineStage ? stageHistoryFor(p) : undefined,
+    };
+    if (withDitto.bizClass === "prospect") {
+      const pl = planPlacements.get(withDitto.id);
+      return {
+        ...withDitto,
+        ownerId: withDitto.ownerId ?? withDitto.sponsorId ?? null,
+        listTier: withDitto.listTier ?? TIERS[i % TIERS.length],
+        ...(pl?.rating && !withDitto.rating ? { rating: pl.rating } : {}),
+        ...(pl?.source && !withDitto.howKnown ? { howKnown: pl.source } : {}),
+      };
+    }
+    if (withDitto.bizClass === "customer") {
+      return {
+        ...withDitto,
+        sponsorId: withDitto.sponsorId ?? withDitto.ownerId ?? null,
+        listTier: withDitto.listTier ?? TIERS[i % TIERS.length],
+      };
+    }
+    return withDitto;
+  });
+
+  const { patches, added } = buildUnifiedCustomerContacts(basePeople, ago);
+  const merged = basePeople.map((p) => {
+    const patch = patches.get(p.id);
+    return patch ? { ...p, ...patch } : p;
+  });
+  return [...merged, ...added];
 }
 
 /**
@@ -731,7 +768,10 @@ function teamLastMonthSales(): Sale[] {
   const skip = new Set(["1", "2", ...downlineIds(people, "2")]);
   const team = downlineIds(people, "1");
   return people
-    .filter((p) => team.has(p.id) && !skip.has(p.id))
+    .filter(
+      (p) =>
+        team.has(p.id) && !skip.has(p.id) && p.bizClass !== "customer" && p.bizClass !== "contact",
+    )
     .flatMap((p) => {
       const date = inMonth(1, 2 + Math.floor(rng() * 24));
       const pv = 350 + Math.round((rng() * 400) / 5) * 5;
@@ -900,6 +940,7 @@ export function seedContacts(people: CrmPerson[] = seedPeople()): Contact[] {
   const rng = makeRng(7);
   const out: Contact[] = [];
   for (const p of people) {
+    if (p.bizClass === "contact") continue;
     if (p.bizClass === "customer") {
       const age = customerAge[p.id];
       if (age !== undefined) {
@@ -1081,7 +1122,7 @@ export function seedActivity(
     out.push({ actorName: "Maria Reyes", ...e, id: `act${n++}` });
 
   for (const p of people) {
-    if (p.bizClass === "customer" || Number(p.id) >= 100) continue;
+    if (p.bizClass === "customer" || p.bizClass === "contact" || Number(p.id) >= 100) continue;
     for (const h of p.stageHistory ?? []) {
       if (h.at > new Date().toISOString()) continue;
       push({

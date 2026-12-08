@@ -28,9 +28,11 @@ export {
   useCardNotes,
   useCardSummaries,
   useCardSummary,
+  useCardTaskIndex,
   useCardTasks,
   useDueTasks,
   usePersonLookup,
+  type CardTaskLookup,
 } from "./hooks";
 export {
   addCardNote,

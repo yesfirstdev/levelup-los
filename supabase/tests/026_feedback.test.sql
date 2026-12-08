@@ -40,7 +40,8 @@ end $$;
 -- Schema -----------------------------------------------------------------------------
 select has_table('public', 'feedback', 'feedback exists');
 select columns_are('public', 'feedback',
-  array['id', 'workspace_id', 'person_id', 'message', 'context', 'screenshot_path', 'status', 'created_at']);
+  array['id', 'workspace_id', 'person_id', 'message', 'context', 'screenshot_path', 'status', 'created_at',
+        'outcome_reason', 'outcome_by', 'outcome_at', 'needs_admin_reply', 'last_reply_at']);
 select is((select public from storage.buckets where id = 'feedback'), false, 'the feedback bucket is private');
 
 -- Sending: a member, as themselves ----------------------------------------------------

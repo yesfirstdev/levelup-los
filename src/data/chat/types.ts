@@ -149,13 +149,18 @@ export type NotificationType =
   | "checkin_logged"
   | "reaction"
   | "stat_request"
-  | "stat_request_answered";
+  | "stat_request_answered"
+  | "task_assigned"
+  | "feedback_reply"
+  | "feedback_outcome";
 
 /**
  * `notifications` table. `refId` depends on the type: draft id
  * (announcement_draft), report id (report), event id (event_post), contact id
  * (checkin_logged), the emoji (reaction), the stat request id (stat_request,
- * stat_request_answered; see src/data/pipeline).
+ * stat_request_answered; see src/data/pipeline), the task id (task_assigned;
+ * see src/data/cardTasks), or the feedback id (feedback_reply,
+ * feedback_outcome; see src/data/feedback).
  */
 export interface Notification {
   id: string;

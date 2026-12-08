@@ -17,7 +17,9 @@ export { ActionRow } from "./ActionRow";
 export { Breadcrumbs, type Crumb } from "./Breadcrumbs";
 export { PhoneInput } from "./PhoneInput";
 export { Sensitive } from "./Sensitive";
+export { ErrorBoundary } from "./ErrorBoundary";
 export { RatingPicker, RatingChip } from "./rating";
+export { TierBadge, TierPicker, LIST_TIERS, LIST_TIER_LABEL, LIST_TIER_HINT } from "./tier";
 export {
   STAGE_LABEL,
   STAGE_CHIP_CLASS,

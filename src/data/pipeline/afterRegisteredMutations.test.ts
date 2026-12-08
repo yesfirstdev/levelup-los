@@ -48,7 +48,7 @@ const addStep = (label = "Activated") => {
 beforeEach(() => {
   usePeopleStore.setState({ people: seedPeople() });
   usePipelineStore.setState(emptyPipeline());
-  useCustomerPipelineStore.setState({ entries: [], cards: [], moves: [], steps: [], hides: [] });
+  useCustomerPipelineStore.setState({ cards: [], moves: [], steps: [], hides: [] });
   useCardTasksStore.setState({ tasks: [], notes: [] });
   as("2");
 });
@@ -158,6 +158,7 @@ describe("a registered person's card", () => {
   });
 
   it("undo removes the move and restores the card, not the person", () => {
+    const startBefore = person("4").businessStartDate;
     const id = addStep();
     const first = movePipelineCard("4", id);
     const second = movePipelineCard("4", "registered");
@@ -168,7 +169,7 @@ describe("a registered person's card", () => {
     first.undo();
     expect(pipeline().cards.find((c) => c.personId === "4")).toBeUndefined();
     expect(person("4").bizClass).toBe("apprentice");
-    expect(person("4").businessStartDate).toBe("2026-01-08");
+    expect(person("4").businessStartDate).toBe(startBefore);
   });
 
   it("can be taken off the board and put back; the person stays what they are", () => {
@@ -217,12 +218,13 @@ describe("tasks and notes on a registered person's card", () => {
     expect(addCardTask(ref, { title: "Call" }).ok).toBe(false);
   });
   it("work while the card is in progress: registered since the cutoff, or in a step", () => {
+    const startBefore = person("4").businessStartDate;
     const id = addStep();
-    expect(canEditCard(ref)).toBe(false); // registered in January: finished
+    expect(canEditCard(ref)).toBe(false); // registered before the cutoff: finished
     setPerson("4", { businessStartDate: localDate() });
     expect(canEditCard(ref)).toBe(true);
     expect(addCardTask(ref, { title: "Call" }).ok).toBe(true);
-    setPerson("4", { businessStartDate: "2026-01-08" });
+    setPerson("4", { businessStartDate: startBefore });
     expect(canEditCard(ref)).toBe(false);
     expect(movePipelineCard("4", id).ok).toBe(true);
     expect(canEditCard(ref)).toBe(true);

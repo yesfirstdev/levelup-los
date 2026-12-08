@@ -1,19 +1,50 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "@tanstack/react-router";
 import { Bell, CheckCheck } from "lucide-react";
 import { EmptyState, PageHeader } from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { markAllNotificationsRead, useFeature } from "@/data";
+import { markAllNotificationsRead, useCurrentUser, useFeature, useFeedbackReports } from "@/data";
+import { InboxFeedbackSheet } from "./InboxFeedbackSheet";
 import { useInboxRows } from "./model";
 import { NotificationRow } from "./NotificationRow";
 
 type Filter = "all" | "needs" | "mentions";
 
 /** Notifications: approvals and reports first-class, then mentions, replies, wins, events, check-ins. */
-export function InboxPage() {
+export function InboxPage({ initialFeedbackId }: { initialFeedbackId?: string }) {
   const rows = useInboxRows();
   const chats = useFeature("chats");
+  const user = useCurrentUser();
+  const navigate = useNavigate();
   const [filter, setFilter] = useState<Filter>("all");
+  const [selectedFeedbackId, setSelectedFeedbackId] = useState<string | null>(
+    initialFeedbackId ?? null,
+  );
+
+  useEffect(() => {
+    setSelectedFeedbackId(initialFeedbackId ?? null);
+  }, [initialFeedbackId]);
+
+  const { reports, loading, error, reload } = useFeedbackReports(!!selectedFeedbackId, {
+    mineOnly: !user.admin,
+  });
+
+  const activeFeedback = useMemo(
+    () => (selectedFeedbackId ? (reports.find((r) => r.id === selectedFeedbackId) ?? null) : null),
+    [selectedFeedbackId, reports],
+  );
+
+  const openFeedback = (id: string) => {
+    setSelectedFeedbackId(id);
+    void navigate({ to: "/inbox", search: { feedback: id }, replace: true });
+  };
+
+  const closeFeedback = () => {
+    setSelectedFeedbackId(null);
+    void navigate({ to: "/inbox", search: {}, replace: true });
+  };
+
   const needs = rows.filter((r) => r.needsYou).length;
   const unread = rows.filter((r) => r.unread).length;
   const shown = useMemo(
@@ -77,18 +108,28 @@ export function InboxPage() {
               ? "Drafts to approve and reports to review show up here."
               : chats
                 ? "Mentions, replies, wins and check-ins from your chats show up here."
-                : "Requests to see your pipeline numbers, and the answers to yours, show up here."
+                : "Assigned tasks and requests to see your pipeline numbers show up here."
           }
         />
       ) : (
         <section className="rounded-card border border-line bg-surface px-4 py-1.5 sm:px-[18px]">
           <ul aria-label="Notifications">
             {shown.map((r) => (
-              <NotificationRow key={r.key} row={r} />
+              <NotificationRow key={r.key} row={r} onOpenFeedback={openFeedback} />
             ))}
           </ul>
         </section>
       )}
+      <InboxFeedbackSheet
+        open={!!selectedFeedbackId}
+        onOpenChange={(open) => {
+          if (!open) closeFeedback();
+        }}
+        report={activeFeedback}
+        loading={loading}
+        error={error}
+        onChanged={reload}
+      />
     </div>
   );
 }

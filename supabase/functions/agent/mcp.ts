@@ -61,7 +61,7 @@ async function handleOne(db: AgentDb, conn: Connection, m: RpcMessage): Promise<
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: serverName(conn), version: "1.0.0" },
         instructions:
-          "Manage the connected person's own and team data. Call whoami first. Nothing can be deleted through this connection.",
+          "Manage the connected person's own and visible team data within this connection's access level, optional time-boxed downline grant, and team privacy rules. Call whoami first.",
       });
     }
     case "ping":
@@ -72,7 +72,11 @@ async function handleOne(db: AgentDb, conn: Connection, m: RpcMessage): Promise<
           name: t.name,
           description: t.description,
           inputSchema: inputSchema(t),
-          annotations: { readOnlyHint: !t.write, destructiveHint: false, openWorldHint: false },
+          annotations: {
+            readOnlyHint: t.access === "read",
+            destructiveHint: Boolean(t.destructive),
+            openWorldHint: false,
+          },
         })),
       });
     case "tools/call": {
@@ -132,9 +136,11 @@ export async function handleMcp(req: Request, db: AgentDb, conn: Connection): Pr
   if (Array.isArray(value)) {
     if (value.length === 0 || value.length > 20)
       return json(fail(null, -32600, "Invalid Request"), 400);
-    const replies = (await Promise.all(value.map((m) => handleOne(db, conn, m)))).filter(
-      (r) => r !== null,
-    );
+    const replies: unknown[] = [];
+    for (const m of value) {
+      const r = await handleOne(db, conn, m);
+      if (r !== null) replies.push(r);
+    }
     return replies.length ? json(replies) : empty(202);
   }
   const reply = await handleOne(db, conn, value as RpcMessage);

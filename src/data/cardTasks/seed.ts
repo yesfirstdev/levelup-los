@@ -17,13 +17,14 @@ const EXTRA_NOTE = "Met through a friend, keen to hear more";
 
 function build(board: CardBoard, list: SeedFollowup[], now: Date, out: CardTasksData): void {
   const key = board === "recruiting" ? "personId" : "entryId";
+  const prefix = board === "customer" ? "c-" : "";
   list.forEach((f, i) => {
     const at = f.noteAt;
     const make = (
       n: number,
       t: Partial<CardTask> & { title: string; position: number },
     ): CardTask => ({
-      id: `ct-${f.cardId}-${n}`,
+      id: `ct-${prefix}${f.cardId}-${n}`,
       personId: null,
       entryId: null,
       [key]: f.cardId,
@@ -61,7 +62,7 @@ function build(board: CardBoard, list: SeedFollowup[], now: Date, out: CardTasks
         }),
       );
     const note = (id: number, body: string, createdAt: string): CardNote => ({
-      id: `cn-${f.cardId}-${id}`,
+      id: `cn-${prefix}${f.cardId}-${id}`,
       personId: null,
       entryId: null,
       [key]: f.cardId,

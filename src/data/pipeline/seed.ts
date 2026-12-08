@@ -26,6 +26,7 @@ import {
 } from "./seedPeople";
 import {
   DEFAULT_TARGETS,
+  NOT_NOW,
   REFERRAL_SOURCE,
   type MilestoneCode,
   type PipelineCard,
@@ -103,15 +104,31 @@ export function seedHides(): StepHide[] {
 
 export function seedSettings(): TeamSetting[] {
   const at = subDays(new Date(), 90).toISOString();
-  const s = (personId: string, mg1Goal: number | null, targets = null as TeamSetting["targets"]) =>
-    ({ personId, mg1Goal, targets, updatedAt: at }) satisfies TeamSetting;
+  const s = (
+    personId: string,
+    mg1Goal: number | null,
+    targets = null as TeamSetting["targets"],
+    customerMeetingGoal: number | null = null,
+    personalMg1Goal: number | null = null,
+    personalCustomerMeetingGoal: number | null = null,
+  ) =>
+    ({
+      personId,
+      mg1Goal,
+      customerMeetingGoal,
+      personalMg1Goal,
+      personalCustomerMeetingGoal,
+      targets,
+      updatedAt: at,
+    }) satisfies TeamSetting;
   return [
-    s("1", 80, { ...DEFAULT_TARGETS }),
-    s("2", 35),
-    s("3", 30),
-    s("6", 15),
-    s("8", 15),
-    s("4", 12, { contactToMeeting: 25, meetingToPlan: 40, planToRegistered: 25 }),
+    s("1", 80, { ...DEFAULT_TARGETS }, 12, 12, 6),
+    s("2", 35, null, 8, 10, 5),
+    s("3", 30, null, 6, 8, 4),
+    s("6", 15, null, 6, 6, 4),
+    s("8", 15, null, 6, 6, 4),
+    s("4", 12, { contactToMeeting: 25, meetingToPlan: 40, planToRegistered: 25 }, 6, 8, 4),
+    s("700", null, null, 4, null, 4),
   ];
 }
 
@@ -204,7 +221,7 @@ function buildPipelineSeed(
           ? new Date(now.getTime() - todayCount-- * 17 * 60_000).toISOString()
           : stamp(now, d, 10 + Math.floor(minute / 60), minute % 60);
       const band =
-        col === REFERRAL_SOURCE
+        col === REFERRAL_SOURCE || col === NOT_NOW
           ? "out"
           : isMilestone(col)
             ? col
@@ -244,39 +261,47 @@ function buildPipelineSeed(
   const cards: PipelineCard[] = [];
   for (const pl of placements) {
     const person = byId.get(pl.personId);
-    if (!person || person.bizClass !== "prospect" || !person.sponsorId) continue;
-    const cols = columnsOf(person.sponsorId);
-    // A referral source was contacted, then passed on names instead.
-    const referral = pl.column === REFERRAL_SOURCE;
-    let idx = referral ? 0 : cols.findIndex((c) => c.id === pl.column);
+    const owner = person?.sponsorId ?? person?.ownerId;
+    if (!person || (person.bizClass !== "prospect" && person.bizClass !== "contact") || !owner)
+      continue;
+    const cols = columnsOf(owner);
+    // An outcome ("referral_source" or "not_now") was contacted first, then filtered right.
+    const isOutcome = pl.column === REFERRAL_SOURCE || pl.column === NOT_NOW;
+    let idx = isOutcome ? 0 : cols.findIndex((c) => c.id === pl.column);
     if (idx < 0) idx = cols.findIndex((c) => c.id === (bandOfSeed(pl.column, steps) ?? "contact"));
     const joined = person.joinedDate ? agoOfDay(person.joinedDate) : pl.enteredDaysAgo;
     const contactAgo = Math.max(
       pl.contactDaysAgo ?? joined,
-      pl.enteredDaysAgo + (referral ? 1 : 0),
+      pl.enteredDaysAgo + (isOutcome ? 1 : 0),
     );
-    record(person.id, person.sponsorId, [
-      ...pathTo(cols, idx, contactAgo, referral ? contactAgo : pl.enteredDaysAgo),
-      ...(referral ? ([[REFERRAL_SOURCE, pl.enteredDaysAgo]] as [string, number][]) : []),
+    record(person.id, owner, [
+      ...pathTo(cols, idx, contactAgo, isOutcome ? contactAgo : pl.enteredDaysAgo),
+      ...(isOutcome ? ([[pl.column, pl.enteredDaysAgo]] as [string, number][]) : []),
     ]);
     const enteredAt = moves[moves.length - 1].movedAt;
     // The booked column, or the next one when the owner's board doesn't show it.
-    const after = referral ? [] : cols.slice(idx + 1);
+    const after = isOutcome ? [] : cols.slice(idx + 1);
     const nextCol = pl.next
       ? (after.find((c) => c.id === pl.next!.column) ?? after[0] ?? null)
       : null;
     cards.push({
       personId: person.id,
-      column: referral ? REFERRAL_SOURCE : cols[idx].id,
+      column: isOutcome ? pl.column : cols[idx].id,
       enteredAt,
-      rating: pl.rating ?? null,
+      rating: pl.rating ?? person.rating ?? null,
       source: pl.source ?? null,
       droppedAt: null,
+      revisitAt:
+        (pl.column === NOT_NOW || pl.column === REFERRAL_SOURCE) && pl.revisitDays !== undefined
+          ? localDate(addDays(now, pl.revisitDays))
+          : null,
+      revisitNote:
+        pl.column === NOT_NOW || pl.column === REFERRAL_SOURCE ? (pl.revisitNote ?? null) : null,
       updatedAt: enteredAt,
     });
     followups.push({
       cardId: person.id,
-      ownerId: person.sponsorId,
+      ownerId: owner,
       title: nextCol?.label ?? null,
       dueDate: nextCol && pl.next ? localDate(addDays(now, pl.next.inDays)) : null,
       dueTime: (nextCol && pl.next?.time) || null,

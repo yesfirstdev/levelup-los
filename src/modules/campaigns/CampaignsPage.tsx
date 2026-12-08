@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { EmptyState, PageHeader, SectionCard, ToneChip, TONE_CLASS } from "@/components/brand";
+import { sensitive } from "@/lib/sensitive";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -137,7 +138,8 @@ function Composer({ ownerId }: { ownerId: string }) {
             </div>
           </div>
           <Link
-            to="/customers"
+            to="/people"
+            search={{ seg: "contacts" }}
             className="shrink-0 rounded-sm text-[12.5px] font-semibold text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >
             View list
@@ -145,7 +147,8 @@ function Composer({ ownerId }: { ownerId: string }) {
         </div>
         {n === 0 && (
           <p className="-mt-2 text-xs text-warn-ink">
-            You don't have customers yet. Add one on the Customers page to send a campaign.
+            You don't have customers yet. Move someone to a customer stage on the pipeline or in
+            People to send a campaign.
           </p>
         )}
 
@@ -165,6 +168,7 @@ function Composer({ ownerId }: { ownerId: string }) {
           </Label>
           <Textarea
             id="campaign-message"
+            {...sensitive("message")}
             rows={5}
             value={message}
             onChange={(e) => setMessage(e.target.value)}

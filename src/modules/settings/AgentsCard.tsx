@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus } from "lucide-react";
+import { Check, Copy, Plus } from "lucide-react";
 import { SectionCard } from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,6 +18,7 @@ import {
   createAgentPairing,
   fetchAgentAccess,
   fetchConnections,
+  MCP_URL,
   revokeAgentConnection,
   type AgentConnection,
   type Pairing,
@@ -70,6 +71,8 @@ function AgentsCardBody() {
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [disconnecting, setDisconnecting] = useState<AgentConnection | null>(null);
   const [revoking, setRevoking] = useState(false);
+  const [copiedMcp, setCopiedMcp] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const adding = useRef(false);
   const addButton = useRef<HTMLButtonElement>(null);
   /** The Disconnect button that opened the confirm dialog: where focus goes back to on Cancel. */
@@ -79,6 +82,18 @@ function AgentsCardBody() {
     fetchConnections().then(setConnections, (e) => console.warn("[agents]", e));
   }, []);
   useEffect(reload, [reload]);
+  useEffect(() => () => clearTimeout(copiedTimer.current), []);
+
+  async function copyMcpUrl() {
+    try {
+      await navigator.clipboard.writeText(MCP_URL);
+      setCopiedMcp(true);
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopiedMcp(false), 2000);
+    } catch {
+      toast.error("Couldn't copy. Your browser blocked the clipboard.");
+    }
+  }
 
   async function add() {
     if (adding.current) return;
@@ -110,9 +125,13 @@ function AgentsCardBody() {
 
   return (
     <SectionCard title="AI agents">
-      <div>
+      <div className="flex flex-wrap items-center gap-2">
         <Button ref={addButton} onClick={add}>
           <Plus aria-hidden="true" /> Add agent
+        </Button>
+        <Button type="button" variant="outline" onClick={() => void copyMcpUrl()}>
+          {copiedMcp ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+          {copiedMcp ? "MCP URL copied" : "Copy MCP URL"}
         </Button>
       </div>
       {connections.length > 0 && (
@@ -121,6 +140,9 @@ function AgentsCardBody() {
             <AgentConnectionRow
               key={c.id}
               connection={c}
+              onUpdated={(updated) =>
+                setConnections((rows) => rows.map((r) => (r.id === updated.id ? updated : r)))
+              }
               onDisconnect={(button) => {
                 opener.current = button;
                 setDisconnecting(c);

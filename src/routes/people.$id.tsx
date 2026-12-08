@@ -1,55 +1,76 @@
 import { pageTitle } from "@/lib/brand";
 import { useState } from "react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { quickCheckIn } from "@/components/log/quickLog";
+import { createFileRoute, Link, useNavigate, useRouter } from "@tanstack/react-router";
+import { quickCheckIn, toastWithUndo } from "@/components/log/quickLog";
 import { displayPhone } from "@/lib/phone";
 import {
   BookOpen,
-  CalendarDays,
   Check,
   GitBranch,
   IdCard,
   Mail,
   MapPin,
   Phone,
+  RotateCcw,
   ShoppingBag,
   UserRoundSearch,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
+  EMPTY_CONTACT_SPEND,
+  archiveContact,
+  canArchiveContactFor,
+  canEditContactFor,
+  canSeeRecruitingFor,
+  canSeeTags,
+  contactOwnerId,
   daysSince,
   effectiveBizClass,
   getPerson,
   getPersonShowRate,
+  isArchived,
+  isContact,
+  isRegistered,
   learningStreak,
+  localDate,
   missingRequiredFields,
   openLog,
+  restoreContact,
   useAttendancesForPerson,
+  useContactMetrics,
   useCurrentUser,
+  useCustomerBoard,
+  useCustomerColumns,
   useCustomerCounts,
   useCustomersOf,
   useDownline,
-  isRegistered,
   useEvents,
   useLastContact,
   useLearning,
   usePerson,
   usePersonKinds,
-  useSales,
+  usePipelineColumns,
+  useRecruitingBoard,
   useSponsorChain,
+  useStageNames,
   useUnlocks,
+  useUplinePrivacyMap,
+  useVisiblePeople,
+  type BoardCard,
   type CrmPerson,
 } from "@/data";
 import {
   Breadcrumbs,
   EmptyState,
   PersonTypeChip,
+  RatingChip,
   SectionCard,
+  Sensitive,
   StageChip,
   StatStrip,
   ToneChip,
   useIsDesktop,
   type Crumb,
-  Sensitive,
 } from "@/components/brand";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -62,6 +83,11 @@ import { EventsCard, EventsTab, NextEventCard } from "@/modules/people/Events";
 import { TeamCard } from "@/modules/people/TeamCard";
 import { CustomersCard, CustomersTab } from "@/modules/people/Customers";
 import {
+  ArchivedContactBanner,
+  CustomerStatusAndPurchasesCard,
+  TierAndHeatCard,
+} from "@/modules/people/ContactOverviewCards";
+import {
   DeletePersonDialog,
   DetailsTab,
   TagList,
@@ -70,7 +96,8 @@ import {
 import { FeedList } from "@/modules/people/ActivityFeed";
 import { usePersonFeed } from "@/modules/people/feed";
 import { ProfileHero, type HeroAction } from "@/modules/people/Hero";
-import { daysLabel, FIELD_LABEL, firstName, fmtDate, fmtMoney } from "@/modules/people/format";
+import { daysLabel, FIELD_LABEL, firstName, fmtMoney } from "@/modules/people/format";
+import { fmtUsd } from "@/modules/people-list/model";
 
 export const Route = createFileRoute("/people/$id")({
   // The name for the tab title; a person you can't see stays "Person".
@@ -85,12 +112,11 @@ const PAGE = "grid gap-[18px] px-4 py-5 lg:px-[26px] lg:py-[22px]";
 
 function PersonPage() {
   const { id } = Route.useParams();
-  // Re-mount per person so tab / edit state never leaks between profiles.
   return <PersonProfile key={id} id={id} />;
 }
 
 function PersonProfile({ id }: { id: string }) {
-  // Missing and not-visible ids both come back undefined (src/data/access.ts).
+  // Missing, crossline, and private contacts return undefined; archived contacts resolve cleanly.
   const person = usePerson(id);
   if (!person) {
     return (
@@ -100,7 +126,7 @@ function PersonProfile({ id }: { id: string }) {
           className="mt-6"
           icon={<UserRoundSearch />}
           title="Person not found"
-          body="They may have been deleted, or they're not on your team."
+          body="They may have been deleted, or they're not on your list or team."
           action={
             <Button asChild variant="soft">
               <Link to="/people">Back to People</Link>
@@ -110,26 +136,23 @@ function PersonProfile({ id }: { id: string }) {
       </div>
     );
   }
-  return person.bizClass === "customer" ? (
-    <CustomerProfile person={person} />
+  return isContact(person) ? (
+    <UnifiedContactProfile person={person} />
   ) : (
-    <BusinessProfile person={person} />
+    <TeamMemberProfile person={person} />
   );
 }
 
 // ---------------------------------------------------------------------------
-// Shared bits
+// Shared pieces
 // ---------------------------------------------------------------------------
 
-/** "People › Anita Patel" / "Customers › Grace Lin" above the profile. */
-function ProfileCrumbs({ customer, current }: { customer?: boolean; current: string }) {
+/** "People › <Name>" breadcrumb (never legacy /customers). */
+function ProfileCrumbs({ current }: { current: string }) {
   const unlocks = useUnlocks();
-  const parent: Crumb | null = customer
-    ? { label: "Customers", link: { to: "/customers", search: { tab: "customers" } } }
-    : unlocks.can.people
-      ? { label: "People", link: { to: "/people" } }
-      : null;
-  // Someone without the People page (a new apprentice on their own profile) has no trail.
+  const parent: Crumb | null = unlocks.can.people
+    ? { label: "People", link: { to: "/people" } }
+    : null;
   if (!parent) return null;
   return <Breadcrumbs items={[parent, { label: current, sensitive: "name" }]} />;
 }
@@ -191,7 +214,6 @@ function TabBar({
 const LINK_BUTTON =
   "rounded-sm text-primary hover:underline focus-visible:outline-2 focus-visible:outline-ring";
 
-/** Recent activity card; on phones "Show all" expands in place (no Activity tab there). */
 function RecentActivityCard({
   personId,
   onShowAll,
@@ -259,27 +281,24 @@ function ActivityTab({ personId }: { personId: string }) {
 type MetaItem = { key: string; icon: typeof MapPin; content: React.ReactNode };
 
 // ---------------------------------------------------------------------------
-// Business path profile (prospect / apprentice / IBO)
+// Tier 1 — Team member profile (apprentice / IBO)
 // ---------------------------------------------------------------------------
 
 type BizTab = "overview" | "events" | "customers" | "details" | "activity";
 
-function BusinessProfile({ person }: { person: CrmPerson }) {
+function TeamMemberProfile({ person }: { person: CrmPerson }) {
   const navigate = useNavigate();
   const me = useCurrentUser();
   const isDesktop = useIsDesktop();
   const isSelf = me.personId === person.id;
   const isCandidate = me.role === "candidate";
   const stage = effectiveBizClass(person);
-  // A prospect-class person's stage word is their type (the same rule as the map and the list).
-  const type = usePersonKinds()(person).type;
   const name = firstName(person.name);
 
   const [tab, setTab] = useState<BizTab>("overview");
   const [editing, setEditing] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [addCustomer, setAddCustomer] = useState(false);
-  // The Activity tab is desktop-only; on phones it folds into Overview.
   const activeTab: BizTab = !isDesktop && tab === "activity" ? "overview" : tab;
 
   const perms: DetailsPermissions = {
@@ -293,7 +312,6 @@ function BusinessProfile({ person }: { person: CrmPerson }) {
   const chain = useSponsorChain(person.id, 1);
   const sponsor = chain.length && chain[0].id === person.sponsorId ? chain[0] : undefined;
 
-  // Stats
   const lastContact = useLastContact(person.id);
   const learning = useLearning(person.id);
   const attendances = useAttendancesForPerson(person.id);
@@ -439,7 +457,7 @@ function BusinessProfile({ person }: { person: CrmPerson }) {
         isDesktop={isDesktop}
         chips={
           <>
-            {type ? <PersonTypeChip type={type} /> : <StageChip stage={stage} />}
+            <StageChip stage={stage} />
             <MissingChip person={person} onFix={openDetailsEdit} />
           </>
         }
@@ -486,14 +504,15 @@ function BusinessProfile({ person }: { person: CrmPerson }) {
               <div className="grid min-w-0 content-start gap-4">
                 <SignInCard person={person} />
                 <TeamCard person={person} />
-                {isSelf && <StatsAccessCard />}
                 <CustomersCard person={person} onOpenTab={openCustomers} />
                 <RecentActivityCard
                   personId={person.id}
                   isDesktop
                   onShowAll={() => setTab("activity")}
                 />
-                <TagsCard tags={person.tags} onEdit={openDetailsEdit} />
+                {canSeeTags(person, me.personId) && (
+                  <TagsCard tags={person.tags} onEdit={openDetailsEdit} />
+                )}
               </div>
             </div>
           ) : (
@@ -505,14 +524,15 @@ function BusinessProfile({ person }: { person: CrmPerson }) {
               <NextEventCard person={person} canEdit={canEditEvents} />
               <StatStrip items={stats} />
               <TeamCard person={person} />
-              {isSelf && <StatsAccessCard />}
               <CustomersCard person={person} onOpenTab={openCustomers} />
               <RecentActivityCard
                 personId={person.id}
                 isDesktop={false}
                 onShowAll={() => undefined}
               />
-              <TagsCard tags={person.tags} onEdit={openDetailsEdit} />
+              {canSeeTags(person, me.personId) && (
+                <TagsCard tags={person.tags} onEdit={openDetailsEdit} />
+              )}
             </div>
           )}
         </TabsContent>
@@ -526,7 +546,10 @@ function BusinessProfile({ person }: { person: CrmPerson }) {
         </TabsContent>
 
         <TabsContent value="details" className="mt-0">
-          <DetailsTab person={person} perms={perms} editing={editing} setEditing={setEditing} />
+          <div className="grid gap-4">
+            <DetailsTab person={person} perms={perms} editing={editing} setEditing={setEditing} />
+            {isSelf && <StatsAccessCard />}
+          </div>
         </TabsContent>
 
         {isDesktop && (
@@ -540,83 +563,160 @@ function BusinessProfile({ person }: { person: CrmPerson }) {
 }
 
 // ---------------------------------------------------------------------------
-// Customer profile
+// Tier 2 — Unified Contact profile (contact / prospect / customer)
 // ---------------------------------------------------------------------------
 
-type CustTab = "overview" | "details" | "activity";
+type ContactTab = "overview" | "purchases" | "events" | "details" | "activity";
 
-function CustomerProfile({ person }: { person: CrmPerson }) {
+function findBoardCard(
+  board: { bands: { columns: { cards: BoardCard[] }[] }[] } | null,
+  personId: string,
+): BoardCard | null {
+  if (!board) return null;
+  for (const band of board.bands) {
+    for (const col of band.columns) {
+      const hit = col.cards.find((c) => c.personId === personId);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function UnifiedContactProfile({ person }: { person: CrmPerson }) {
   const navigate = useNavigate();
+  const router = useRouter();
   const me = useCurrentUser();
   const isDesktop = useIsDesktop();
-  const owner = usePerson(person.ownerId ?? undefined);
-  const sales = useSales(person.id);
-  const lastContact = useLastContact(person.id);
-  const [tab, setTab] = useState<CustTab>("overview");
+  const visiblePeople = useVisiblePeople({ includeArchived: true });
+  const privacyMap = useUplinePrivacyMap();
+  const archived = isArchived(person);
+
+  const viewer = { personId: me.personId, role: me.role };
+  const isCandidate = me.role === "candidate";
+  const canEdit = !isCandidate && canEditContactFor(viewer, person, privacyMap, visiblePeople);
+  const canSeeRec = !isCandidate && canSeeRecruitingFor(viewer, person, privacyMap, visiblePeople);
+  const canArchive =
+    !isCandidate && canArchiveContactFor(viewer, person, privacyMap, visiblePeople);
+
+  const ownerId = contactOwnerId(person);
+  const owner = usePerson(ownerId ?? undefined);
+  const spend = useContactMetrics(person.id) ?? EMPTY_CONTACT_SPEND;
+  const kind = usePersonKinds()(person);
+  const customerNames = useStageNames("customer");
+  const recruitingNames = useStageNames("recruiting");
+  const custCols = useCustomerColumns(me.personId);
+  const recCols = usePipelineColumns(me.personId);
+  const currentMonth = localDate().slice(0, 7);
+  const custBoard = useCustomerBoard("team", currentMonth);
+  const recBoard = useRecruitingBoard("team", currentMonth);
+  const custCard = findBoardCard(custBoard, person.id);
+  const recCard = findBoardCard(recBoard, person.id);
+
+  const effectiveRating = person.rating ?? recCard?.rating ?? null;
+  const customerStatusLabel = custCard
+    ? (custCols.find((c) => c.id === custCard.column)?.label ?? customerNames.band(custCard.band))
+    : person.bizClass === "customer"
+      ? person.dittoSince
+        ? customerNames.name("on_ditto")
+        : customerNames.name("first_sale")
+      : "Not contacted yet";
+  const recruitingStatusLabel = !canSeeRec
+    ? "Private"
+    : recCard
+      ? (recCols.find((c) => c.id === recCard.column)?.label ?? recruitingNames.band(recCard.band))
+      : "Not in pipeline";
+
+  const [tab, setTab] = useState<ContactTab>("overview");
   const [editing, setEditing] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
-
-  const contactDays = daysSince(lastContact);
-  const lastBuy = sales[0];
-  const buyDays = daysSince(lastBuy?.date);
-  const total = sales.reduce((s, x) => s + (x.amount ?? 0), 0);
+  const activeTab: ContactTab = !isDesktop && tab === "activity" ? "overview" : tab;
 
   const perms: DetailsPermissions = {
-    canEdit: me.role !== "candidate",
+    canEdit: canEdit && !archived,
     canEditStage: false,
-    canEditIds: me.role !== "candidate",
-    canDelete: me.role !== "candidate",
+    canEditIds: false,
+    canDelete: canEdit && canArchive,
   };
-  const openDetailsEdit = perms.canEdit
-    ? () => {
-        setTab("details");
-        setEditing(true);
-      }
-    : undefined;
+  const openDetailsEdit =
+    canEdit && !archived
+      ? () => {
+          setTab("details");
+          setEditing(true);
+        }
+      : undefined;
+
+  const handleArchive = () => {
+    const res = archiveContact(person.id);
+    if (res.ok) {
+      toastWithUndo(`${person.name} archived`, res.undo, {
+        undoneMessage: `${person.name} restored`,
+      });
+      void router.invalidate();
+    } else {
+      toast.error(res.error);
+    }
+  };
+
+  const handleRestore = () => {
+    const res = restoreContact(person.id);
+    if (res.ok) {
+      toastWithUndo(`${person.name} restored`, res.undo, {
+        undoneMessage: `${person.name} archived again`,
+      });
+      void router.invalidate();
+    } else {
+      toast.error(res.error);
+    }
+  };
 
   const stats = [
     {
-      value: person.monthlyVolume ? fmtMoney(person.monthlyVolume) : "Not set",
-      label: "Monthly volume",
+      value: fmtUsd(spend.ltv),
+      label: "Lifetime value (LTV)",
     },
     {
-      value: daysLabel(contactDays),
-      label:
-        contactDays === 0
-          ? "Last contact"
-          : contactDays === null
-            ? "No contact logged"
-            : "Since last contact",
+      value: spend.monthlyAvgSpend > 0 ? `${fmtUsd(spend.monthlyAvgSpend)}/mo` : "$0/mo",
+      label: "Monthly Avg Spend",
     },
     {
-      value: daysLabel(buyDays),
-      label: !lastBuy
-        ? "No purchases yet"
-        : buyDays === 0
-          ? "Last purchase"
-          : "Since last purchase",
+      value: customerStatusLabel,
+      label: "Customer status",
     },
     {
-      value: String(sales.length),
-      label: `${sales.length === 1 ? "Purchase" : "Purchases"}${total ? ` · ${fmtMoney(total)} total` : ""}`,
+      value: recruitingStatusLabel,
+      label: "Recruiting status",
     },
   ];
 
-  const actions: HeroAction[] = [
-    {
-      label: "Log sale",
-      short: "Sale",
-      icon: ShoppingBag,
-      onClick: () => openLog({ tab: "sale", personId: person.id }),
-    },
-    {
-      label: "Log contact",
-      short: "Contact",
-      icon: Check,
-      primary: true,
-      onClick: () => openLog({ tab: "customer", personId: person.id }),
-    },
-  ];
+  const actions: HeroAction[] = archived
+    ? canArchive
+      ? [
+          {
+            label: "Restore",
+            short: "Restore",
+            icon: RotateCcw,
+            primary: true,
+            onClick: handleRestore,
+          },
+        ]
+      : []
+    : canEdit
+      ? [
+          {
+            label: "Log sale",
+            short: "Sale",
+            icon: ShoppingBag,
+            onClick: () => openLog({ tab: "sale", personId: person.id }),
+          },
+          {
+            label: "Log contact",
+            short: "Contact",
+            icon: Check,
+            primary: true,
+            onClick: () => openLog({ tab: "customer", personId: person.id }),
+          },
+        ]
+      : [];
 
   const ownsIt = owner?.id === me.personId;
   const ownerLink = owner ? (
@@ -633,7 +733,7 @@ function CustomerProfile({ person }: { person: CrmPerson }) {
     ownerLink && {
       key: "owner",
       icon: GitBranch,
-      content: ownsIt ? <span>Your customer</span> : <span>Customer of {ownerLink}</span>,
+      content: ownsIt ? <span>Your contact</span> : <span>Contact of {ownerLink}</span>,
     },
     person.location && {
       key: "loc",
@@ -654,36 +754,40 @@ function CustomerProfile({ person }: { person: CrmPerson }) {
         </span>
       ),
     },
-    person.joinedDate && {
-      key: "since",
-      icon: CalendarDays,
-      content: `Customer since ${fmtDate(person.joinedDate, { year: true })}`,
-    },
   ].filter(Boolean) as MetaItem[];
 
   const tabs = [
     { value: "overview", label: "Overview" },
+    { value: "purchases", label: "Purchases" },
+    { value: "events", label: "Events" },
     { value: "details", label: "Details" },
-    { value: "activity", label: "Activity" },
+    { value: "activity", label: "Activity", phone: false },
   ];
 
   return (
     <div className={PAGE}>
-      <ProfileCrumbs customer current={person.name} />
+      <ProfileCrumbs current={person.name} />
 
       <ProfileHero
         person={person}
-        stage="customer"
+        stage={effectiveBizClass(person)}
         isDesktop={isDesktop}
         chips={
           <>
-            <StageChip stage="customer" />
+            {archived && <ToneChip tone="neutral">Archived</ToneChip>}
+            {person.bizClass === "customer" ? (
+              <StageChip stage="customer" />
+            ) : (
+              <PersonTypeChip type={kind.type ?? "contact"} />
+            )}
+            {person.listTier && <ToneChip tone="neutral">{person.listTier}-list</ToneChip>}
+            <RatingChip rating={effectiveRating} />
             <MissingChip person={person} onFix={openDetailsEdit} />
           </>
         }
         phoneSub={
           ownsIt ? (
-            <span>Your customer</span>
+            <span>Your contact</span>
           ) : ownerLink ? (
             <span className="truncate">of {ownerLink}</span>
           ) : undefined
@@ -692,94 +796,111 @@ function CustomerProfile({ person }: { person: CrmPerson }) {
         contact
         actions={actions}
         onEditDetails={openDetailsEdit}
+        onArchive={!archived && canArchive ? handleArchive : undefined}
+        onRestore={archived && canArchive ? handleRestore : undefined}
         onDelete={perms.canDelete ? () => setDeleteOpen(true) : undefined}
       />
+
+      {archived && <ArchivedContactBanner canRestore={canArchive} onRestore={handleRestore} />}
+
       {perms.canDelete && (
         <DeletePersonDialog
           person={person}
           open={deleteOpen}
           onOpenChange={setDeleteOpen}
-          onDeleted={() => navigate({ to: "/customers", search: { tab: "customers" } })}
+          onDeleted={() => navigate({ to: "/people" })}
         />
       )}
 
       <StatStrip items={stats} />
 
-      <Tabs value={tab} onValueChange={(v) => setTab(v as CustTab)} className="grid gap-4">
+      <Tabs value={activeTab} onValueChange={(v) => setTab(v as ContactTab)} className="grid gap-4">
         <TabBar tabs={tabs} isDesktop={isDesktop} />
 
         <TabsContent value="overview" className="mt-0">
-          <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-            <SectionCard
-              title="Purchases"
-              action={
-                <button
-                  type="button"
-                  onClick={() => openLog({ tab: "sale", personId: person.id })}
-                  className={LINK_BUTTON}
-                >
-                  Log sale
-                </button>
-              }
-            >
-              {sales.length === 0 ? (
-                <EmptyState
-                  icon={<ShoppingBag />}
-                  title="No purchases yet"
-                  body={`Log ${firstName(person.name)}'s orders to see what they buy and when to follow up.`}
+          {isDesktop ? (
+            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+              <div className="grid min-w-0 content-start gap-4">
+                <CustomerStatusAndPurchasesCard
+                  person={person}
+                  canEdit={canEdit}
+                  archived={archived}
                 />
-              ) : (
-                <ul>
-                  {sales.map((s) => (
-                    <li
-                      key={s.id}
-                      className="grid grid-cols-[32px_minmax(0,1fr)_auto] items-center gap-3 border-t border-line py-2.5 first:border-t-0 first:pt-0 last:pb-0"
-                    >
-                      <span className="grid size-8 place-items-center rounded-[9px] bg-stage-customer-soft text-stage-customer-ink">
-                        <ShoppingBag className="size-4" aria-hidden="true" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-[13px] font-semibold">{s.product}</p>
-                        <p className="text-xs text-muted-foreground">{fmtDate(s.date)}</p>
-                      </div>
-                      <span className="text-right text-[13px] font-bold tabular-nums">
-                        {s.amount !== undefined ? fmtMoney(s.amount) : ""}
-                        {s.pv ? (
-                          <span className="block text-[11.5px] font-medium text-muted-foreground">
-                            {s.pv} PV
-                          </span>
-                        ) : null}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </SectionCard>
-            <div className="grid min-w-0 content-start gap-4">
+                <PipelineCard person={person} />
+                <ReferralsCard person={person} />
+                <EventsCard
+                  person={person}
+                  canEdit={canEdit && !archived}
+                  onShowAll={() => setTab("events")}
+                />
+              </div>
+              <div className="grid min-w-0 content-start gap-4">
+                <TierAndHeatCard
+                  person={person}
+                  effectiveRating={effectiveRating}
+                  canEdit={canEdit}
+                  archived={archived}
+                />
+                <RecentActivityCard
+                  personId={person.id}
+                  isDesktop
+                  onShowAll={() => setTab("activity")}
+                />
+                {canSeeTags(person, me.personId) && (
+                  <TagsCard tags={person.tags} onEdit={openDetailsEdit} />
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="grid gap-3">
+              <TierAndHeatCard
+                person={person}
+                effectiveRating={effectiveRating}
+                canEdit={canEdit}
+                archived={archived}
+              />
+              <CustomerStatusAndPurchasesCard
+                person={person}
+                canEdit={canEdit}
+                archived={archived}
+              />
+              <PipelineCard person={person} />
+              <ReferralsCard person={person} />
+              <NextEventCard person={person} canEdit={canEdit && !archived} />
               <RecentActivityCard
                 personId={person.id}
-                isDesktop={isDesktop}
-                onShowAll={() => setTab("activity")}
+                isDesktop={false}
+                onShowAll={() => undefined}
               />
-              {person.notes && (
-                <SectionCard title="Notes">
-                  <p className="whitespace-pre-wrap break-words text-[13px]">
-                    <Sensitive kind="note">{person.notes}</Sensitive>
-                  </p>
-                </SectionCard>
+              {canSeeTags(person, me.personId) && (
+                <TagsCard tags={person.tags} onEdit={openDetailsEdit} />
               )}
-              <TagsCard tags={person.tags} onEdit={openDetailsEdit} />
             </div>
-          </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="purchases" className="mt-0">
+          <CustomerStatusAndPurchasesCard
+            person={person}
+            canEdit={canEdit}
+            archived={archived}
+            title="Purchases"
+          />
+        </TabsContent>
+
+        <TabsContent value="events" className="mt-0">
+          <EventsTab person={person} canEdit={canEdit && !archived} />
         </TabsContent>
 
         <TabsContent value="details" className="mt-0">
           <DetailsTab person={person} perms={perms} editing={editing} setEditing={setEditing} />
         </TabsContent>
 
-        <TabsContent value="activity" className="mt-0">
-          <ActivityTab personId={person.id} />
-        </TabsContent>
+        {isDesktop && (
+          <TabsContent value="activity" className="mt-0">
+            <ActivityTab personId={person.id} />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

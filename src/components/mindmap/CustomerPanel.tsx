@@ -41,7 +41,7 @@ export function CustomerPanel({
       aria-label={`Customers of ${node.person.name}`}
       tabIndex={-1}
       data-no-pan
-      className="absolute z-20 grid w-64 gap-2 rounded-card border border-line bg-surface p-3 text-foreground shadow-lg outline-none"
+      className="glass glass-reading absolute z-20 grid w-64 gap-2 rounded-card border border-line bg-surface p-3 text-foreground shadow-lg outline-none"
       style={{ left: node.x + NODE_W + 14, top: node.y }}
       onClick={(e) => e.stopPropagation()}
     >

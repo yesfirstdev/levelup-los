@@ -33,7 +33,15 @@ import { adminClient, must } from "./admin";
 const PASSWORD = "demo-local";
 const URL_ = import.meta.env.VITE_SUPABASE_URL as string;
 const KEY = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
-const THIS_MONTH = localDate().slice(0, 7);
+const SEED_TZ = "America/Chicago";
+const seedDate = () =>
+  new Intl.DateTimeFormat("en-CA", {
+    timeZone: SEED_TZ,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+const THIS_MONTH = seedDate().slice(0, 7);
 
 const clients: SupabaseClient[] = [];
 const cleanup: (() => PromiseLike<unknown>)[] = [];
@@ -90,19 +98,18 @@ afterAll(async () => {
 });
 
 describe("growth path data", () => {
-  it("Anita loads the PV of her whole team, but not their customers", async () => {
+  it("Anita loads the PV of her whole team and visible downline contacts under open defaults", async () => {
     const snap = await fetchSnapshot(await login("anita"), "2");
     expect(snap.crm.sales.some((s) => s.id === "sg1" && s.personId === "700")).toBe(true);
-    expect(snap.crm.people.some((p) => p.id === "c11")).toBe(false);
+    expect(snap.crm.people.some((p) => p.id === "c11")).toBe(true);
     expect(snap.crm.pvOverrides.map((o) => o.personId).sort()).toEqual(
       ["17", "2", "201", "203", "301", "4", "701"].sort(),
     );
     const input = inputOf(snap.crm);
+    const today = seedDate();
     // The same answers as the browser demo.
-    expect(growthPath(input, "700", localDate()).next?.progress?.summary).toBe(
-      "95 / 150 PV this month",
-    );
-    const anita = growthPath(input, "2", localDate());
+    expect(growthPath(input, "700", today).next?.progress?.summary).toBe("95 / 150 PV this month");
+    const anita = growthPath(input, "2", today);
     expect(anita.next?.code).toBe("6_25");
     expect(anita.next?.state).toBe("never");
     expect(anita.milestones.find((m) => m.code === "bronze_builder")).toMatchObject({
@@ -111,14 +118,14 @@ describe("growth path data", () => {
       heldVia: "last_month",
     });
     expect(anita.keepUp.map((m) => m.code)).toEqual(["core_300", "bronze_builder"]);
-    const jamal = growthPath(input, "4", localDate());
+    const jamal = growthPath(input, "4", today);
     expect(jamal.next?.code).toBe("bronze_foundation");
     expect(jamal.milestones.find((m) => m.code === "core_300")?.heldVia).toBe("this_month");
   });
 
   it("Maria loads the same path as the demo: 6/50 earned before, Platinum and Ruby from last month", async () => {
     const snap = await fetchSnapshot(await login("maria"), "1");
-    const maria = growthPath(inputOf(snap.crm), "1", localDate());
+    const maria = growthPath(inputOf(snap.crm), "1", seedDate());
     expect(maria.next?.code).toBe("6_50");
     expect(maria.next?.state).toBe("lost");
     expect(maria.next?.progress?.summary).toBe("6/6 personal sponsors, 43/50 people");
@@ -126,9 +133,11 @@ describe("growth path data", () => {
     expect(maria.thisMonth.groupPv).toBeLessThan(7500);
   });
 
-  it("Tasha loads her own path, nothing above her", async () => {
+  it("Tasha loads her own path and contacts, nothing above her", async () => {
     const snap = await fetchSnapshot(await login("tasha"), "700");
-    expect(snap.crm.people.map((p) => p.id).sort()).toEqual(["700", "c11"]);
+    expect(snap.crm.people.some((p) => p.id === "700")).toBe(true);
+    expect(snap.crm.people.some((p) => p.id === "c11")).toBe(true);
+    expect(snap.crm.people.every((p) => p.id === "700" || p.ownerId === "700")).toBe(true);
     expect(snap.crm.sales.map((s) => s.id).sort()).toEqual(["sg1", "sg2"]);
     expect(snap.crm.pvOverrides).toHaveLength(0);
     expect(snap.crm.milestoneMarks).toHaveLength(0);

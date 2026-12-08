@@ -147,6 +147,7 @@
   --stage-apprentice: #16803f;
   --stage-prospect: #8e9691;
   --stage-customer: #f2a93b;
+  --stage-contact: #0e7490;
 
   /* White on the sidebar's primary / active items (both themes). */
   --on-side: #ffffff;
@@ -222,6 +223,7 @@
   --stage-apprentice: #3ccb73;
   --stage-prospect: #8e9691;
   --stage-customer: #f2a93b;
+  --stage-contact: #5cc3e0;
 
   --win-line: #9ae6b6;
 

@@ -25,43 +25,50 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { LIST_TIER_LABEL, Sensitive } from "@/components/brand";
+import { RATING_LABEL } from "@/data";
 import { toggleInList } from "@/lib/searchList";
+import { sensitiveIf } from "@/lib/sensitive";
 import { cn } from "@/lib/utils";
 import {
   ATTENTION_OPTIONS,
   DEFAULT_FILTERS,
-  activeFilterCount,
+  RATING_KEYS,
   SORT_OPTIONS,
-  STAGE_KEYS,
+  TEAM_STAGE_KEYS,
+  TIER_KEYS,
+  activeFilterCount,
   toggleAttention,
   type AttentionFilter,
+  type ContactsScope,
+  type CustomerStatusFilter,
   type Filters,
+  type RatingFilter,
   type Segment,
   type SortKey,
   type StageFilter,
+  type TierFilter,
 } from "./model";
-
-import { Sensitive } from "@/components/brand";
 import { stageChipLook } from "./stageLook";
 
-import { sensitiveIf } from "@/lib/sensitive";
 export interface ToolbarProps {
   segment: Segment;
   onSegment: (s: Segment) => void;
+  canSeeTeam: boolean;
   segmentCounts: Record<Segment, number>;
+  archivedCount: number;
   filters: Filters;
   setFilters: (patch: Partial<Filters>) => void;
+  onClearFilters: () => void;
   stageCounts: Record<StageFilter, number>;
   attentionCounts: Record<AttentionFilter, number>;
+  customerStatusOptions: { value: CustomerStatusFilter; label: string }[];
+  recruitingColumnOptions: { value: string; label: string }[];
   locations: string[];
   resultCount: number;
 }
 
 const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
-
-// ---------------------------------------------------------------------------
-// Pieces
-// ---------------------------------------------------------------------------
 
 function SegmentedControl({
   segment,
@@ -75,13 +82,13 @@ function SegmentedControl({
   className?: string;
 }) {
   const items: { value: Segment; label: string }[] = [
-    { value: "business", label: "Business" },
-    { value: "customers", label: "Customers" },
+    { value: "contacts", label: "Contacts" },
+    { value: "team", label: "Team (IBOs)" },
   ];
   return (
     <div
       role="group"
-      aria-label="Relationship path"
+      aria-label="People section"
       className={cn("grid grid-cols-2 gap-0.5 rounded-[10px] bg-surface-2 p-[3px]", className)}
     >
       {items.map((it) => {
@@ -94,7 +101,7 @@ function SegmentedControl({
             onClick={() => onSegment(it.value)}
             className={cn(
               "inline-flex items-center justify-center gap-1.5 rounded-lg px-3.5 py-1.5 text-[12.5px] font-semibold text-muted-foreground transition-colors hover:text-foreground",
-              on && "bg-surface text-foreground shadow-[0_1px_2px_rgba(0,0,0,.08)]",
+              on && "bg-surface text-foreground shadow-xs",
               FOCUS,
             )}
           >
@@ -103,6 +110,91 @@ function SegmentedControl({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+function ArchivedToggle({
+  archived,
+  archivedCount,
+  onChange,
+}: {
+  archived: boolean;
+  archivedCount: number;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Contact status view"
+      className="inline-grid grid-cols-2 gap-0.5 rounded-[10px] bg-surface-2 p-[3px]"
+    >
+      <button
+        type="button"
+        aria-pressed={!archived}
+        onClick={() => onChange(false)}
+        className={cn(
+          "rounded-lg px-2.5 py-1 text-[12px] font-semibold text-muted-foreground transition-colors hover:text-foreground",
+          !archived && "bg-surface text-foreground shadow-xs",
+          FOCUS,
+        )}
+      >
+        Active
+      </button>
+      <button
+        type="button"
+        aria-pressed={archived}
+        onClick={() => onChange(true)}
+        className={cn(
+          "inline-flex items-center justify-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-semibold text-muted-foreground transition-colors hover:text-foreground",
+          archived && "bg-surface text-foreground shadow-xs",
+          FOCUS,
+        )}
+      >
+        Archived
+        {archivedCount > 0 && <span className="tabular-nums text-faint">{archivedCount}</span>}
+      </button>
+    </div>
+  );
+}
+
+function ContactsScopeToggle({
+  scope,
+  onChange,
+}: {
+  scope: ContactsScope;
+  onChange: (next: ContactsScope) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Contacts scope"
+      className="inline-grid grid-cols-2 gap-0.5 rounded-[10px] bg-surface-2 p-[3px]"
+    >
+      <button
+        type="button"
+        aria-pressed={scope === "team"}
+        onClick={() => onChange("team")}
+        className={cn(
+          "rounded-lg px-2.5 py-1 text-[12px] font-semibold text-muted-foreground transition-colors hover:text-foreground",
+          scope === "team" && "bg-surface text-foreground shadow-xs",
+          FOCUS,
+        )}
+      >
+        Team
+      </button>
+      <button
+        type="button"
+        aria-pressed={scope === "mine"}
+        onClick={() => onChange("mine")}
+        className={cn(
+          "rounded-lg px-2.5 py-1 text-[12px] font-semibold text-muted-foreground transition-colors hover:text-foreground",
+          scope === "mine" && "bg-surface text-foreground shadow-xs",
+          FOCUS,
+        )}
+      >
+        Personal
+      </button>
     </div>
   );
 }
@@ -137,14 +229,12 @@ function AttentionToggle({
   );
 }
 
-/** "Any reason", "Contact overdue" or "2 reasons". */
 function reasonsLabel(value: AttentionFilter[]): string {
   if (!value.length || value.includes("any")) return "Any reason";
   if (value.length === 1) return ATTENTION_OPTIONS.find((o) => o.value === value[0])!.label;
   return `${value.length} reasons`;
 }
 
-/** Which reasons count (several at once; "Any reason" covers them all). */
 function AttentionReasons({
   value,
   onChange,
@@ -160,7 +250,7 @@ function AttentionReasons({
         <Button
           variant="outline"
           size="sm"
-          className="h-8 min-w-[170px] justify-between text-xs font-normal"
+          className="h-8 min-w-[165px] justify-between text-xs font-normal"
           aria-label={`Attention reasons: ${reasonsLabel(value)}`}
         >
           {reasonsLabel(value)}
@@ -174,7 +264,6 @@ function AttentionReasons({
             checked={value.includes(o.value)}
             onCheckedChange={() => {
               const next = toggleAttention(value, o.value);
-              // Unticking the last reason goes back to "any" (the toggle chip turns it off).
               onChange(next.length ? next : ["any"]);
             }}
             onSelect={(e) => e.preventDefault()}
@@ -187,6 +276,186 @@ function AttentionReasons({
     </DropdownMenu>
   );
 }
+
+function TierSelect({
+  value,
+  onChange,
+  className,
+}: {
+  value: TierFilter[];
+  onChange: (v: TierFilter[]) => void;
+  className?: string;
+}) {
+  const current = value[0] ?? "all";
+  return (
+    <Select value={current} onValueChange={(v) => onChange(v === "all" ? [] : [v as TierFilter])}>
+      <SelectTrigger className={cn("h-8 text-xs", className)} aria-label="List tier">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">All tiers</SelectItem>
+        {TIER_KEYS.map((t) => (
+          <SelectItem key={t} value={t}>
+            {LIST_TIER_LABEL[t]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function HeatSelect({
+  value,
+  onChange,
+  className,
+}: {
+  value: RatingFilter[];
+  onChange: (v: RatingFilter[]) => void;
+  className?: string;
+}) {
+  const current = value[0] ?? "all";
+  return (
+    <Select value={current} onValueChange={(v) => onChange(v === "all" ? [] : [v as RatingFilter])}>
+      <SelectTrigger className={cn("h-8 text-xs", className)} aria-label="Heat">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">All heat</SelectItem>
+        {RATING_KEYS.map((r) => (
+          <SelectItem key={r} value={r}>
+            {RATING_LABEL[r]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function CustomerStatusSelect({
+  value,
+  options,
+  onChange,
+  className,
+}: {
+  value: CustomerStatusFilter | null;
+  options: { value: CustomerStatusFilter; label: string }[];
+  onChange: (v: CustomerStatusFilter | null) => void;
+  className?: string;
+}) {
+  return (
+    <Select
+      value={value ?? "all"}
+      onValueChange={(v) => onChange(v === "all" ? null : (v as CustomerStatusFilter))}
+    >
+      <SelectTrigger className={cn("h-8 text-xs", className)} aria-label="Customer status">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">All customer statuses</SelectItem>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function RecruitingStatusSelect({
+  value,
+  options,
+  onChange,
+  className,
+}: {
+  value: string | null;
+  options: { value: string; label: string }[];
+  onChange: (v: string | null) => void;
+  className?: string;
+}) {
+  return (
+    <Select value={value ?? "all"} onValueChange={(v) => onChange(v === "all" ? null : v)}>
+      <SelectTrigger className={cn("h-8 text-xs", className)} aria-label="Recruiting status">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">All recruiting statuses</SelectItem>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function LtvSelect({
+  value,
+  onChange,
+  className,
+}: {
+  value: number | null;
+  onChange: (v: number | null) => void;
+  className?: string;
+}) {
+  const current = value === null ? "all" : value > 0 && value < 1 ? "paying" : String(value);
+  return (
+    <Select
+      value={current}
+      onValueChange={(v) => {
+        if (v === "all") onChange(null);
+        else if (v === "paying") onChange(0.01);
+        else onChange(Number(v));
+      }}
+    >
+      <SelectTrigger className={cn("h-8 text-xs", className)} aria-label="LTV / Spend">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">Any LTV</SelectItem>
+        <SelectItem value="paying">Has purchases</SelectItem>
+        <SelectItem value="50">$50+</SelectItem>
+        <SelectItem value="100">$100+</SelectItem>
+        <SelectItem value="250">$250+</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
+function MonthlyAvgSelect({
+  value,
+  onChange,
+  className,
+}: {
+  value: number | null;
+  onChange: (v: number | null) => void;
+  className?: string;
+}) {
+  const current = value === null ? "all" : value > 0 && value < 1 ? "paying" : String(value);
+  return (
+    <Select
+      value={current}
+      onValueChange={(v) => {
+        if (v === "all") onChange(null);
+        else if (v === "paying") onChange(0.01);
+        else onChange(Number(v));
+      }}
+    >
+      <SelectTrigger className={cn("h-8 text-xs", className)} aria-label="Monthly avg">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="all">All monthly avg</SelectItem>
+        <SelectItem value="paying">Has spend</SelectItem>
+        <SelectItem value="50">$50+/mo</SelectItem>
+        <SelectItem value="100">$100+/mo</SelectItem>
+        <SelectItem value="250">$250+/mo</SelectItem>
+      </SelectContent>
+    </Select>
+  );
+}
+
 function SortSelect({
   segment,
   value,
@@ -217,13 +486,11 @@ function SortSelect({
   );
 }
 
-/** "All locations", "Austin, TX" or "2 locations". */
 function locationsLabel(value: string[]): string {
   if (!value.length) return "All locations";
   return value.length === 1 ? value[0] : `${value.length} locations`;
 }
 
-/** Desktop: several locations at once from a menu of checkboxes. */
 function LocationPicker({
   value,
   onChange,
@@ -273,7 +540,6 @@ function LocationPicker({
   );
 }
 
-/** Phone: the same choice as chips. */
 function LocationChips({
   value,
   onChange,
@@ -322,6 +588,14 @@ function SearchBox({
   className?: string;
   compact?: boolean;
 }) {
+  const placeholder =
+    segment === "contacts"
+      ? compact
+        ? "Search contacts"
+        : "Search name, email, phone, how known, location"
+      : compact
+        ? "Search team"
+        : "Search name, email, IBO#, location";
   return (
     <div className={cn("relative min-w-0", className)}>
       <Search
@@ -333,14 +607,8 @@ function SearchBox({
         {...sensitiveIf(!!value, "name")}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={
-          segment === "customers"
-            ? "Search customers"
-            : compact
-              ? "Search people"
-              : "Search name, email, IBO#, location"
-        }
-        aria-label={segment === "customers" ? "Search customers" : "Search people"}
+        placeholder={placeholder}
+        aria-label={segment === "contacts" ? "Search contacts" : "Search team"}
         className="h-9 pl-9 pr-8 text-[13px] [&::-webkit-search-cancel-button]:hidden"
       />
       {value && (
@@ -366,38 +634,55 @@ function SearchBox({
 
 export function DesktopToolbar(p: ToolbarProps) {
   const { segment, filters, setFilters } = p;
+  const hasFilters =
+    filters.q.trim() !== "" ||
+    activeFilterCount({ ...filters, sort: DEFAULT_FILTERS.sort }, segment) > 0;
+
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl segment={segment} onSegment={p.onSegment} counts={p.segmentCounts} />
+        {p.canSeeTeam && (
+          <SegmentedControl segment={segment} onSegment={p.onSegment} counts={p.segmentCounts} />
+        )}
         <SearchBox
           value={filters.q}
           onChange={(q) => setFilters({ q })}
           segment={segment}
           className="w-[300px] max-w-full flex-[0_1_300px]"
         />
+        {segment === "contacts" && p.canSeeTeam && (
+          <ContactsScopeToggle scope={filters.scope} onChange={(scope) => setFilters({ scope })} />
+        )}
+        {segment === "contacts" && (
+          <ArchivedToggle
+            archived={filters.archived}
+            archivedCount={p.archivedCount}
+            onChange={(archived) => setFilters({ archived })}
+          />
+        )}
         <div className="ml-auto flex items-center gap-2">
           {p.locations.length > 1 && (
             <LocationPicker
               value={filters.locations}
               onChange={(locations) => setFilters({ locations })}
               locations={p.locations}
-              className="w-[170px]"
+              className="w-[165px]"
             />
           )}
           <SortSelect
             segment={segment}
             value={filters.sort}
             onChange={(sort) => setFilters({ sort })}
-            className="w-[220px]"
+            className="w-[215px]"
           />
         </div>
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        {segment === "business" && (
+
+      <div className="flex flex-wrap items-center gap-2">
+        {segment === "team" ? (
           <>
             <StageFilterChips
-              stages={STAGE_KEYS}
+              stages={TEAM_STAGE_KEYS}
               look={stageChipLook}
               value={filters.stages}
               onChange={(stages) => setFilters({ stages })}
@@ -405,6 +690,41 @@ export function DesktopToolbar(p: ToolbarProps) {
               total={p.stageCounts.all}
             />
             <span className="h-5 w-px bg-line" aria-hidden="true" />
+          </>
+        ) : (
+          <>
+            <TierSelect
+              value={filters.tiers}
+              onChange={(tiers) => setFilters({ tiers })}
+              className="w-[140px]"
+            />
+            <HeatSelect
+              value={filters.ratings}
+              onChange={(ratings) => setFilters({ ratings })}
+              className="w-[115px]"
+            />
+            <CustomerStatusSelect
+              value={filters.customerStatus}
+              options={p.customerStatusOptions}
+              onChange={(customerStatus) => setFilters({ customerStatus })}
+              className="w-[175px]"
+            />
+            <RecruitingStatusSelect
+              value={filters.recruitingStatus}
+              options={p.recruitingColumnOptions}
+              onChange={(recruitingStatus) => setFilters({ recruitingStatus })}
+              className="w-[185px]"
+            />
+            <LtvSelect
+              value={filters.minLtv}
+              onChange={(minLtv) => setFilters({ minLtv })}
+              className="w-[135px]"
+            />
+            <MonthlyAvgSelect
+              value={filters.minMonthly}
+              onChange={(minMonthly) => setFilters({ minMonthly })}
+              className="w-[155px]"
+            />
           </>
         )}
         <AttentionToggle
@@ -419,22 +739,30 @@ export function DesktopToolbar(p: ToolbarProps) {
             counts={p.attentionCounts}
           />
         )}
+        {hasFilters && (
+          <Button type="button" variant="ghost" size="sm" onClick={p.onClearFilters}>
+            Clear filters
+          </Button>
+        )}
       </div>
     </div>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Phone toolbar (< lg): segmented, search + filter button opening a sheet
+// Phone toolbar (< lg)
 // ---------------------------------------------------------------------------
 
 export function PhoneToolbar(p: ToolbarProps) {
   const { segment, filters, setFilters } = p;
   const [open, setOpen] = useState(false);
   const active = activeFilterCount(filters, segment);
+
   return (
     <div className="grid gap-2.5">
-      <SegmentedControl segment={segment} onSegment={p.onSegment} counts={p.segmentCounts} />
+      {p.canSeeTeam && (
+        <SegmentedControl segment={segment} onSegment={p.onSegment} counts={p.segmentCounts} />
+      )}
       <div className="flex gap-2">
         <SearchBox
           value={filters.q}
@@ -458,9 +786,23 @@ export function PhoneToolbar(p: ToolbarProps) {
           )}
         </Button>
       </div>
-      {segment === "business" && (
+      {segment === "contacts" ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {p.canSeeTeam && (
+            <ContactsScopeToggle
+              scope={filters.scope}
+              onChange={(scope) => setFilters({ scope })}
+            />
+          )}
+          <ArchivedToggle
+            archived={filters.archived}
+            archivedCount={p.archivedCount}
+            onChange={(archived) => setFilters({ archived })}
+          />
+        </div>
+      ) : (
         <StageFilterChips
-          stages={STAGE_KEYS}
+          stages={TEAM_STAGE_KEYS}
           look={stageChipLook}
           value={filters.stages}
           onChange={(stages) => setFilters({ stages })}
@@ -468,6 +810,7 @@ export function PhoneToolbar(p: ToolbarProps) {
           total={p.stageCounts.all}
         />
       )}
+
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent
           side="bottom"
@@ -476,16 +819,63 @@ export function PhoneToolbar(p: ToolbarProps) {
           <SheetHeader className="border-b border-line px-5 py-4 text-left">
             <SheetTitle className="text-base font-extrabold">Filter and sort</SheetTitle>
             <SheetDescription className="text-[12.5px]">
-              {segment === "customers"
-                ? "Your customers"
-                : "Your business team. Pick as many groups as you like."}
+              {segment === "contacts"
+                ? "Filter your contacts by closeness, heat, customer status, recruiting status or LTV."
+                : "Your registered team members."}
             </SheetDescription>
           </SheetHeader>
           <div className="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto px-5 py-4">
-            {segment === "business" && (
+            {segment === "contacts" ? (
+              <>
+                <FieldBlock label="List tier">
+                  <TierSelect
+                    value={filters.tiers}
+                    onChange={(tiers) => setFilters({ tiers })}
+                    className="h-9 w-full"
+                  />
+                </FieldBlock>
+                <FieldBlock label="Heat">
+                  <HeatSelect
+                    value={filters.ratings}
+                    onChange={(ratings) => setFilters({ ratings })}
+                    className="h-9 w-full"
+                  />
+                </FieldBlock>
+                <FieldBlock label="Customer status">
+                  <CustomerStatusSelect
+                    value={filters.customerStatus}
+                    options={p.customerStatusOptions}
+                    onChange={(customerStatus) => setFilters({ customerStatus })}
+                    className="h-9 w-full"
+                  />
+                </FieldBlock>
+                <FieldBlock label="Recruiting status">
+                  <RecruitingStatusSelect
+                    value={filters.recruitingStatus}
+                    options={p.recruitingColumnOptions}
+                    onChange={(recruitingStatus) => setFilters({ recruitingStatus })}
+                    className="h-9 w-full"
+                  />
+                </FieldBlock>
+                <FieldBlock label="LTV / Spend">
+                  <LtvSelect
+                    value={filters.minLtv}
+                    onChange={(minLtv) => setFilters({ minLtv })}
+                    className="h-9 w-full"
+                  />
+                </FieldBlock>
+                <FieldBlock label="Monthly avg">
+                  <MonthlyAvgSelect
+                    value={filters.minMonthly}
+                    onChange={(minMonthly) => setFilters({ minMonthly })}
+                    className="h-9 w-full"
+                  />
+                </FieldBlock>
+              </>
+            ) : (
               <FieldBlock label="Stage">
                 <StageFilterChips
-                  stages={STAGE_KEYS}
+                  stages={TEAM_STAGE_KEYS}
                   look={stageChipLook}
                   value={filters.stages}
                   onChange={(stages) => setFilters({ stages })}
@@ -551,18 +941,7 @@ export function PhoneToolbar(p: ToolbarProps) {
             </FieldBlock>
           </div>
           <SheetFooter className="flex-row gap-2 border-t border-line px-5 py-3 sm:justify-between">
-            <Button
-              variant="ghost"
-              disabled={active === 0}
-              onClick={() =>
-                setFilters({
-                  stages: [],
-                  attention: [],
-                  locations: [],
-                  sort: DEFAULT_FILTERS.sort,
-                })
-              }
-            >
+            <Button variant="ghost" disabled={active === 0} onClick={p.onClearFilters}>
               Reset
             </Button>
             <Button className="flex-1 sm:flex-none" onClick={() => setOpen(false)}>

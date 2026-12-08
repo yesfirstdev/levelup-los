@@ -41,20 +41,23 @@ describe("unlock stages", () => {
 });
 
 describe("what each stage sees", () => {
-  it("a new apprentice gets the basics and a hint about first sponsor", () => {
+  it("a new apprentice gets Contacts, People, and both Pipelines day 1, with a hint about first sponsor", () => {
     const x = u({});
-    for (const a of ["home", "customers", "learning", "events", "wallet", "profile"] as const)
-      expect(x.can[a]).toBe(true);
     for (const a of [
-      "team",
+      "home",
+      "contacts",
+      "customers",
       "people",
       "pipeline",
-      "reports",
-      "eventPlanning",
-      "teamSettings",
+      "inbox",
+      "learning",
+      "events",
+      "wallet",
+      "profile",
     ] as const)
-      expect(x.can[a]).toBe(false);
-    expect(x.can.inbox).toBe(false);
+      expect(x.can[a], a).toBe(true);
+    for (const a of ["team", "reports", "eventPlanning", "teamSettings"] as const)
+      expect(x.can[a], a).toBe(false);
     expect(x.next?.milestone).toBe("first_sponsor");
   });
 
@@ -118,30 +121,32 @@ describe("feature switches", () => {
 });
 
 describe("routeAccess", () => {
-  it("locks team pages for a new apprentice with a first-sponsor reason", () => {
+  it("locks team map and reports for a new apprentice with a first-sponsor reason, while opening contacts/people/pipeline day 1", () => {
     const x = u({});
-    for (const p of ["/mindmap", "/people", "/pipeline", "/reports", "/people/4"]) {
+    for (const p of ["/mindmap", "/reports"]) {
       const r = routeAccess(p, x, ctx);
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.reason).toEqual({ kind: "milestone", milestone: "first_sponsor" });
     }
     for (const p of [
       "/",
+      "/contacts",
       "/customers",
+      "/people",
+      "/pipeline",
       "/events",
       "/events/e1",
       "/wallet",
       "/learning",
       "/settings",
     ])
-      expect(open(p, x)).toBe(true);
+      expect(open(p, x), p).toBe(true);
   });
 
-  it("always opens your own profile and your own customers", () => {
+  it("always opens your own profile and your own contacts/customers", () => {
     const x = u({});
     expect(open("/people/700", x)).toBe(true);
     expect(open("/people/c11/", x)).toBe(true);
-    expect(open("/people/c5", x)).toBe(false);
   });
 
   it("switched-off features and team settings explain themselves", () => {
@@ -155,9 +160,9 @@ describe("routeAccess", () => {
     expect(open("/settings", x)).toBe(true);
   });
 
-  it("candidates can't open customers, the pipeline, campaigns or (switched-on) chats", () => {
+  it("candidates can't open contacts, customers, the pipeline, campaigns or (switched-on) chats", () => {
     const x = u({ role: "candidate", canChat: false, switches: { chats: true } });
-    for (const p of ["/customers", "/pipeline", "/campaigns", "/chats"]) {
+    for (const p of ["/contacts", "/customers", "/pipeline", "/campaigns", "/chats"]) {
       const r = routeAccess(p, x, ctx);
       expect(r.ok ? null : r.reason).toEqual({ kind: "candidate" });
     }
@@ -165,7 +170,15 @@ describe("routeAccess", () => {
 
   it("the admin opens everything", () => {
     const x = u({ admin: true });
-    for (const p of ["/chats", "/library", "/campaigns", "/inbox", "/settings/team", "/people/4"])
+    for (const p of [
+      "/contacts",
+      "/chats",
+      "/library",
+      "/campaigns",
+      "/inbox",
+      "/settings/team",
+      "/people/4",
+    ])
       expect(open(p, x)).toBe(true);
   });
 });

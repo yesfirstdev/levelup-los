@@ -83,7 +83,7 @@ export interface LibraryViewer {
   /** Workspace role (leader / moderator / member), null when not a workspace member. */
   workspaceRole: LibraryWorkspaceRole | null;
   /** Effective business stage (an apprentice past their anniversary is an IBO). */
-  stage: "ibo" | "apprentice" | "prospect" | "customer" | null;
+  stage: "ibo" | "apprentice" | "prospect" | "customer" | "contact" | null;
   /** Everyone above them on the sponsor line (their upline). */
   uplineIds: Set<string>;
   /** Has at least one person in their business downline. */
@@ -108,7 +108,7 @@ export function buildLibraryViewer(input: {
     cur = byId.get(cur.sponsorId);
   }
   const hasDownline = input.people.some(
-    (p) => p.sponsorId === input.personId && p.bizClass !== "customer",
+    (p) => p.sponsorId === input.personId && p.bizClass !== "customer" && p.bizClass !== "contact",
   );
   return {
     personId: input.personId,

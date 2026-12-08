@@ -116,7 +116,7 @@ describe("what each person loads", () => {
     const owners = new Set(p.data.moves.map((m) => m.ownerId));
     expect(owners.has("4")).toBe(true);
     expect(owners.has("2")).toBe(false);
-    expect(p.data.settings.map((s) => s.personId).sort()).toEqual(["1", "2", "4"]);
+    expect(p.data.settings.map((s) => s.personId).sort()).toEqual(["1", "2", "4", "700"]);
     expect(p.data.requests.map((r) => r.id)).toEqual(["req-4-1"]);
   });
 

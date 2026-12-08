@@ -58,6 +58,7 @@ afterAll(async () => {
     const service = adminClient();
     for (const id of ids) {
       await must(service.storage.from("feedback").remove([`w1/${id}.jpg`]), "feedback image");
+      await must(service.from("notifications").delete().eq("ref_id", id), "feedback notifications");
       await must(service.from("feedback").delete().eq("id", id), "feedback row");
     }
   } catch (e) {
@@ -121,6 +122,61 @@ describe("feedback", () => {
       .eq("id", id)
       .select("id");
     expect(closed.data ?? []).toEqual([]);
+  });
+
+  it("supports two-way replies, outcomes with reasons, notifications, and tight thread RLS", async () => {
+    // Admin sets outcome planned with reason -> sender notified
+    const outcome = await admin
+      .from("feedback")
+      .update({ status: "planned", outcome_reason: "Coming in the next sprint." })
+      .eq("id", id)
+      .select("status, outcome_reason, outcome_by")
+      .single();
+    expect(outcome.error).toBeNull();
+    expect(outcome.data).toEqual({
+      status: "planned",
+      outcome_reason: "Coming in the next sprint.",
+      outcome_by: "800",
+    });
+
+    // Admin replies -> sender reads it and gets notification
+    const adminReply = await admin
+      .from("feedback_replies")
+      .insert({ feedback_id: id, body: "Should it show on mobile cards too?" })
+      .select("id, is_admin, body")
+      .single();
+    expect(adminReply.error).toBeNull();
+    expect(adminReply.data?.is_admin).toBe(true);
+
+    const jamalNotifs = await jamal.from("notifications").select("type, ref_id").eq("ref_id", id);
+    expect(jamalNotifs.data?.map((n) => n.type).sort()).toEqual([
+      "feedback_outcome",
+      "feedback_outcome",
+      "feedback_reply",
+    ]);
+
+    // Upline (Anita) cannot read or write in the thread
+    const anitaReads = await anita.from("feedback_replies").select("id").eq("feedback_id", id);
+    expect(anitaReads.data).toEqual([]);
+    const anitaWrites = await anita
+      .from("feedback_replies")
+      .insert({ feedback_id: id, body: "snooping" });
+    expect(anitaWrites.error).not.toBeNull();
+
+    // Sender replies back -> needs_admin_reply flips true & admin gets notified
+    const senderReply = await jamal
+      .from("feedback_replies")
+      .insert({ feedback_id: id, body: "Yes please, a tap-to-call icon would be awesome!" })
+      .select("id, is_admin")
+      .single();
+    expect(senderReply.error).toBeNull();
+    expect(senderReply.data?.is_admin).toBe(false);
+
+    const flagged = await admin.from("feedback").select("needs_admin_reply").eq("id", id).single();
+    expect(flagged.data?.needs_admin_reply).toBe(true);
+
+    const adminNotifs = await admin.from("notifications").select("type, ref_id").eq("ref_id", id);
+    expect(adminNotifs.data?.some((n) => n.type === "feedback_reply")).toBe(true);
   });
 
   it("sends a report without a snapshot", async () => {

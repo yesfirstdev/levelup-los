@@ -10,7 +10,7 @@ import {
   Upload,
   UserSearch,
 } from "lucide-react";
-import { EmptyState, PersonAvatar, Sensitive } from "@/components/brand";
+import { EmptyState, ErrorBoundary, PersonAvatar, Sensitive } from "@/components/brand";
 import { MindmapCanvas } from "@/components/mindmap/MindmapCanvas";
 import { NodeCard } from "@/components/mindmap/NodeCard";
 import { NODE_H, NODE_W } from "@/components/mindmap/layout";
@@ -165,7 +165,9 @@ function MindmapPage() {
         {isCandidate ? (
           <SoloView root={root} me={me} />
         ) : root ? (
-          <MindmapCanvas root={root} canAdd />
+          <ErrorBoundary label="the team map">
+            <MindmapCanvas root={root} canAdd />
+          </ErrorBoundary>
         ) : ready ? (
           <div className="grid h-full place-items-center overflow-y-auto px-4 py-8">
             <EmptyState
@@ -175,9 +177,14 @@ function MindmapPage() {
                 uploaded ? "You're not in this spreadsheet" : "We couldn't find you on the map"
               }
               body={
-                uploaded
-                  ? `The map is drawn from your point of view, and ${user.name} isn't in the uploaded file.`
-                  : "Your team will show here once you're on the roster."
+                uploaded ? (
+                  <>
+                    The map is drawn from your point of view, and{" "}
+                    <Sensitive kind="name">{user.name}</Sensitive> isn't in the uploaded file.
+                  </>
+                ) : (
+                  "Your team will show here once you're on the roster."
+                )
               }
               action={
                 <div className="flex flex-wrap justify-center gap-2">

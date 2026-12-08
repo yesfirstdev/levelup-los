@@ -1,38 +1,55 @@
 /**
- * Your list and the customer pipeline: writes (re-exported from "@/data").
+ * Customer pipeline writes (re-exported from "@/data").
  * Plain functions that apply at once to the store; the ones a person may want
  * to take back return an `undo` for the toast.
  *
- * With real accounts moves go through `move_customer_card()` (it also makes
- * the customer at First sale and marks On Ditto), so the client shows those
- * effects without writing them (`serverSide`); undo deletes the move and the
- * database reverses them in the same statement.
+ * Every contact lives in `public.people` (one unified row per human).
+ * With real accounts moves go through `move_customer_card()` (which NEVER
+ * duplicates `people` and sets `ditto_since` on `on_ditto`); undo deletes the
+ * move and `customer_moves_after_delete` restores the card and `ditto_since`.
  */
-import { usePeopleStore, type CrmPerson } from "@/stores/peopleStore";
+import {
+  isArchived,
+  isContact,
+  isTeamMember,
+  usePeopleStore,
+  type CrmPerson,
+  type ListTier,
+} from "@/stores/peopleStore";
 import { IS_SUPABASE } from "@/lib/config";
 import { localDate } from "@/lib/dates";
 import { normalizePhone } from "@/lib/phone";
+import { contactOwnerId } from "../access";
 import { serverSide } from "../remote";
 import { useRemoteStore } from "../remote/extras";
-import { addPerson, removePerson } from "../people";
-import { removeCardFollowups } from "../cardTasks/mutations";
-import { removeContact, removeSale } from "../crm";
-import { useCrmStore } from "@/stores/crmStore";
+import { addPerson, archiveContact, removePerson, updatePerson } from "../people";
 import { getViewer } from "../session";
+import { canEditContactFor, canEditRecruitingFor, getUplinePrivacyMap } from "../uplinePrivacy";
 import { getBoardDef } from "../stageNames/hooks";
-import { chainOf, columnsFor, validateMove } from "../pipeline/rules";
-import { addPipelineProspect } from "../pipeline/mutations";
-import { linksFor, type Ref } from "../referrals/rules";
-import type { PipelineColumn } from "../pipeline/types";
+import {
+  chainOf,
+  columnsFor,
+  isRevisitOutcomeColumn,
+  resolveRevisit,
+  revisitError,
+  validateMove,
+} from "../pipeline/rules";
+import { movePipelineCard } from "../pipeline/mutations";
+import { rememberMoveRevisit } from "../pipeline/revisitStash";
+import { pipeline, updatePipeline } from "../pipeline/store";
+import type { Ref } from "../referrals/rules";
+import type { MoveRevisitOptions, PipelineColumn } from "../pipeline/types";
 import { customerPipeline, updateCustomerPipeline } from "./store";
 import {
   canEditListOf,
+  cardBand,
   clean,
-  customerFromEntry,
   entryError,
   implicitCustomerCard,
+  isSaleBand,
   moveEffects,
-  visibleEntries,
+  personToListEntry,
+  visibleCustomerContacts,
   type EntryInput,
 } from "./rules";
 import {
@@ -49,15 +66,32 @@ const now = () => new Date().toISOString();
 /** Real accounts: your uplines (root first), which the people list doesn't hold. */
 const uplines = () => useRemoteStore.getState().chain.map((c) => c.personId);
 
-/** The current user, when they may use a list and board (not candidates). */
+/** The current user, when they may use the customer board (not candidates). */
 function actor(): string | null {
   const v = getViewer();
   return v && v.role !== "candidate" ? v.personId : null;
 }
 
-function visibleEntry(id: string): ListEntry | undefined {
+/** Active non-archived contact visible on the customer track (honoring upline privacy). */
+function visibleContact(id: string): CrmPerson | undefined {
   const people = usePeopleStore.getState().people;
-  return visibleEntries(customerPipeline().entries, people, getViewer()).find((e) => e.id === id);
+  return visibleCustomerContacts(people, getViewer(), getUplinePrivacyMap()).find(
+    (p) => p.id === id,
+  );
+}
+
+/** Nearest Tier-1 team member owning `person` (cycle-safe), else `fallback`. */
+function teamOwnerOf(person: CrmPerson, people: CrmPerson[], fallback: string): string {
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const seen = new Set<string>([person.id]);
+  let cur = contactOwnerId(person);
+  while (cur && !seen.has(cur)) {
+    seen.add(cur);
+    const anc = byId.get(cur);
+    if (!anc || isTeamMember(anc)) return cur;
+    cur = contactOwnerId(anc);
+  }
+  return fallback;
 }
 
 /** Columns a card may move to: its owner's board and the viewer's board. */
@@ -72,11 +106,11 @@ function columnsForMove(ownerId: string, me: string): PipelineColumn<CustomerBan
   return [...mine, ...theirs.filter((c) => !ids.has(c.id))];
 }
 
-function cardOf(entry: ListEntry): { card: CustomerCard; stored: boolean } {
-  const stored = customerPipeline().cards.find((c) => c.entryId === entry.id);
+function cardOf(person: CrmPerson): { card: CustomerCard; stored: boolean } {
+  const stored = customerPipeline().cards.find((c) => c.entryId === person.id);
   return stored
     ? { card: stored, stored: true }
-    : { card: implicitCustomerCard(entry), stored: false };
+    : { card: implicitCustomerCard(person), stored: false };
 }
 
 function putCard(card: CustomerCard): void {
@@ -97,13 +131,7 @@ function restoreCard(entryId: string, prev: CustomerCard | null): void {
   }));
 }
 
-function patchEntry(id: string, patch: Partial<ListEntry>): void {
-  updateCustomerPipeline((s) => ({
-    entries: s.entries.map((e) => (e.id === id ? { ...e, ...patch, updatedAt: now() } : e)),
-  }));
-}
-
-/** Mark a customer on Ditto from `day` (undefined: not on Ditto). No activity entry. */
+/** Mark a contact on Ditto from `day` (undefined: not on Ditto). No activity entry. */
 function setDitto(personId: string, day: string | undefined): void {
   usePeopleStore.setState((s) => ({
     people: s.people.map((p) =>
@@ -112,107 +140,108 @@ function setDitto(personId: string, day: string | undefined): void {
   }));
 }
 
-/**
- * Undoing a first sale: the customer it made goes again, with anything logged
- * for them since (a sale logged from the sheet that opened). With real
- * accounts the database does it; this only shows it.
- */
-function dropCreatedCustomer(id: string): void {
-  const crm = useCrmStore.getState();
-  const sales = crm.sales.filter((x) => x.customerId === id).map((x) => x.id);
-  const contacts = crm.contacts.filter((x) => x.personId === id).map((x) => x.id);
-  if (IS_SUPABASE) {
-    serverSide(() => {
-      sales.forEach(removeSale);
-      contacts.forEach(removeContact);
-      usePeopleStore.setState((s) => ({ people: s.people.filter((p) => p.id !== id) }));
-    });
-    return;
-  }
-  sales.forEach(removeSale);
-  contacts.forEach(removeContact);
-  removePerson(id);
-}
-
 // ---------------------------------------------------------------------------
-// The list
+// Unified Contact list mutations (compatibility API backed by people)
 // ---------------------------------------------------------------------------
 
 export interface ListEntryInput extends EntryInput {
-  /** Whose list (default: yours). An upline may add to their downline's list. */
+  /** Whose contact (default: yours). An upline may add to a downline's contacts if permitted. */
   ownerId?: string;
+  listTier?: ListTier;
   rating?: ListRating | null;
-  /** Who referred them (a person or another name on a list; src/data/referrals). */
-  referredBy?: Ref | null;
+  /** Who referred them (a Ref or person id; src/data/referrals). */
+  referredBy?: Ref | string | null;
 }
 
 export type EntryResult =
-  { ok: true; entry: ListEntry; undo: () => void } | { ok: false; error: string };
+  | { ok: true; entry: ListEntry; person: CrmPerson; undo: () => void }
+  | { ok: false; error: string };
 
-/** Add a name to a list (yours, or a downline's). It starts in "Not contacted yet". */
+/** Add a unified Contact (`bizClass: "contact"`, starting in "Not contacted yet"). */
 export function addListEntry(input: ListEntryInput): EntryResult {
   const me = actor();
-  if (!me) return { ok: false, error: "Your list starts when you register." };
+  const viewer = getViewer();
+  if (!me || !viewer) return { ok: false, error: "Your list starts when you register." };
   const ownerId = input.ownerId ?? me;
-  if (!canEditListOf(usePeopleStore.getState().people, getViewer(), ownerId))
+  if (!canEditListOf(usePeopleStore.getState().people, viewer, ownerId, getUplinePrivacyMap())) {
     return { ok: false, error: "You can add to your own list and your team's." };
+  }
   const error = entryError(input);
   if (error) return { ok: false, error };
-  const at = now();
-  const entry: ListEntry = {
-    id: crypto.randomUUID(),
-    ownerId,
+  const referredById =
+    typeof input.referredBy === "string" ? input.referredBy : (input.referredBy?.id ?? null);
+  const person = addPerson({
     name: input.name.trim(),
-    howKnown: clean(input.howKnown),
-    phone: clean(normalizePhone(input.phone)),
-    email: clean(input.email),
-    notes: clean(input.notes),
-    rating: input.rating ?? null,
-    customerId: null,
-    prospectId: null,
-    ...linksFor(input.referredBy ?? null),
+    bizClass: "contact",
+    ownerId,
+    sponsorId: ownerId,
+    listTier: input.listTier ?? "B",
+    howKnown: clean(input.howKnown) ?? undefined,
+    phone: clean(normalizePhone(input.phone)) ?? undefined,
+    email: clean(input.email) ?? undefined,
+    notes: clean(input.notes) ?? undefined,
+    rating: input.rating ?? undefined,
+    referredBy: referredById,
     addedBy: me,
-    createdAt: at,
-    updatedAt: at,
-  };
-  updateCustomerPipeline((s) => ({ entries: [...s.entries, entry] }));
-  return { ok: true, entry, undo: () => removeListEntry(entry.id) };
+    joinedDate: localDate(),
+  });
+  const entry = personToListEntry(person);
+  return { ok: true, entry, person, undo: () => removePerson(person.id) };
 }
 
-/** Edit a name on a list (name, how you know them, phone, email, notes, warm/hot). */
+/** Edit a Contact's details (name, howKnown, phone, email, notes, rating, listTier). */
 export function updateListEntry(
   id: string,
-  patch: Partial<Pick<ListEntry, "name" | "howKnown" | "phone" | "email" | "notes" | "rating">>,
+  patch: Partial<
+    Pick<ListEntry, "name" | "howKnown" | "phone" | "email" | "notes" | "rating"> & {
+      listTier?: ListTier;
+    }
+  >,
 ): { ok: true } | { ok: false; error: string } {
-  const entry = actor() ? visibleEntry(id) : undefined;
-  if (!entry) return { ok: false, error: "That name isn't on a list you can see." };
-  const next = { ...entry, ...patch };
+  const viewer = getViewer();
+  const person = actor() ? visibleContact(id) : undefined;
+  if (!viewer || !person) return { ok: false, error: "That name isn't on a list you can see." };
+  const people = usePeopleStore.getState().people;
+  if (!canEditContactFor(viewer, person, getUplinePrivacyMap(), people)) {
+    return { ok: false, error: "This contact is view-only." };
+  }
+  const curEntry = personToListEntry(person);
+  const next = { ...curEntry, ...patch };
   const error = entryError(next);
   if (error) return { ok: false, error };
-  patchEntry(id, {
+  updatePerson(id, {
     ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-    ...(patch.howKnown !== undefined ? { howKnown: clean(patch.howKnown) } : {}),
-    ...(patch.phone !== undefined ? { phone: clean(normalizePhone(patch.phone)) } : {}),
-    ...(patch.email !== undefined ? { email: clean(patch.email) } : {}),
-    ...(patch.notes !== undefined ? { notes: clean(patch.notes) } : {}),
-    ...(patch.rating !== undefined ? { rating: patch.rating } : {}),
+    ...(patch.howKnown !== undefined ? { howKnown: clean(patch.howKnown) ?? undefined } : {}),
+    ...(patch.phone !== undefined
+      ? { phone: clean(normalizePhone(patch.phone)) ?? undefined }
+      : {}),
+    ...(patch.email !== undefined ? { email: clean(patch.email) ?? undefined } : {}),
+    ...(patch.notes !== undefined ? { notes: clean(patch.notes) ?? undefined } : {}),
+    ...(patch.rating !== undefined ? { rating: patch.rating ?? undefined } : {}),
+    ...(patch.listTier !== undefined ? { listTier: patch.listTier } : {}),
   });
+  if (patch.rating !== undefined && pipeline().cards.some((c) => c.personId === id)) {
+    updatePipeline((s) => ({
+      cards: s.cards.map((c) =>
+        c.personId === id ? { ...c, rating: patch.rating ?? null, updatedAt: now() } : c,
+      ),
+    }));
+  }
   return { ok: true };
 }
 
 /**
- * Remove a name from a list (and its card). Its past moves still count; the
- * customer or prospect it became stays.
+ * Remove a contact from the active list / board via reversible Archive
+ * (`archivedAt`/`archivedBy`), preserving historical sales & PV.
  */
 export function removeListEntry(id: string): void {
-  if (!actor() || !visibleEntry(id)) return;
-  updateCustomerPipeline((s) => ({
-    entries: s.entries.filter((e) => e.id !== id),
-    cards: s.cards.filter((c) => c.entryId !== id),
-  }));
-  // Its tasks and notes go with it. Real accounts: the database cascades them with the name.
-  if (IS_SUPABASE) serverSide(() => removeCardFollowups({ entryId: id }));
-  else removeCardFollowups({ entryId: id });
+  const viewer = getViewer();
+  const person = actor() ? visibleContact(id) : undefined;
+  if (!viewer || !person) return;
+  if (!canEditContactFor(viewer, person, getUplinePrivacyMap(), usePeopleStore.getState().people)) {
+    return;
+  }
+  archiveContact(id);
 }
 
 // ---------------------------------------------------------------------------
@@ -226,101 +255,124 @@ export type CustomerMoveResult =
       ok: true;
       move: CustomerMove;
       band: CustomerBand;
-      /** The customer behind the entry after the move (made now, or before). */
+      /** The unified contact id when on a sale band or class `customer` (never duplicated). */
       customerId: string | null;
-      /** True when this move made them a customer. */
+      /** True when this move first brought a non-customer contact into a sale band. */
       becameCustomer: boolean;
       /** True when this move marked them on Ditto. */
       setDitto: boolean;
       undo: () => void;
     }
-  | { ok: false; reason: CustomerMoveFailure };
+  | { ok: false; reason: CustomerMoveFailure; error?: string };
 
 /**
- * Move a card to a column (a milestone, a fixed column or a step on the
- * owner's or your board) and record the move. Reaching First sale makes the
- * entry a customer of the list's owner; reaching On Ditto marks them as a
- * subscription customer.
+ * Move a contact's customer card to a column (milestone, fixed column, or step)
+ * and record the move. Matches Postgres `move_customer_card`:
+ *  - NEVER duplicates `people` rows (`createdCustomerId: null`)
+ *  - Sets `dittoSince` on `on_ditto` when unset (reverted on undo)
+ *  - Preserves `{ revisitAt, revisitNote }` on `not_now`, `referral_source`, `not_interested`
+ *    (supporting same-column revisit updates) and clears both on `do_not_contact` & active columns.
  */
-export function moveCustomerCard(entryId: string, to: string): CustomerMoveResult {
+export function moveCustomerCard(
+  entryId: string,
+  to: string,
+  opts?: MoveRevisitOptions,
+): CustomerMoveResult {
+  const viewer = getViewer();
   const me = actor();
-  if (!me) return { ok: false, reason: "no-access" };
-  const entry = visibleEntry(entryId);
-  if (!entry) return { ok: false, reason: "not-found" };
-  const { card, stored } = cardOf(entry);
-  const check = validateMove({ ...card, droppedAt: null }, to, columnsForMove(entry.ownerId, me));
-  if (!check.ok)
-    return { ok: false, reason: check.reason === "not-on-board" ? "not-found" : check.reason };
-  const band = check.to.band;
+  if (!me || !viewer) return { ok: false, reason: "no-access" };
+  const person = visibleContact(entryId);
+  if (!person || !isContact(person) || isArchived(person)) {
+    return { ok: false, reason: "not-found" };
+  }
   const people = usePeopleStore.getState().people;
-  const existing = entry.customerId ? people.find((p) => p.id === entry.customerId) : undefined;
-  const fx = moveEffects(entry, band, existing);
-  const customerId = fx.createCustomer ? crypto.randomUUID() : entry.customerId;
+  if (!canEditContactFor(viewer, person, getUplinePrivacyMap(), people)) {
+    return { ok: false, reason: "no-access" };
+  }
+  if (isRevisitOutcomeColumn(to)) {
+    const rErr = revisitError(opts);
+    if (rErr) return { ok: false, reason: "unknown-column", error: rErr };
+  }
+  const { card, stored } = cardOf(person);
+  const ownerId = teamOwnerOf(person, people, me);
+  const check = validateMove(
+    { ...card, droppedAt: null },
+    to,
+    columnsForMove(ownerId, me),
+    opts,
+    true,
+  );
+  if (!check.ok) {
+    return { ok: false, reason: check.reason === "not-on-board" ? "not-found" : check.reason };
+  }
+  const band = check.to.band;
+  const prevBand = cardBand(card.column, customerPipeline().steps);
+  const fx = moveEffects(person, band);
+  const { revisitAt, revisitNote } = resolveRevisit(to, opts);
   const today = localDate();
   const at = now();
   const move: CustomerMove = {
     id: crypto.randomUUID(),
     entryId,
-    ownerId: entry.ownerId,
+    ownerId: contactOwnerId(person) ?? me,
     from: stored ? card.column : null,
     to,
     band,
     movedAt: at,
     movedBy: me,
-    createdCustomerId: fx.createCustomer ? customerId : null,
+    createdCustomerId: null,
     setDitto: fx.setDitto,
   };
+  rememberMoveRevisit(move.id, { revisitAt, revisitNote });
   putCard({
     ...card,
     column: to,
     enteredAt: at,
+    revisitAt,
+    revisitNote,
     updatedAt: at,
   });
   updateCustomerPipeline((s) => ({ moves: [...s.moves, move] }));
 
-  // Real accounts: move_customer_card() makes the customer and marks Ditto.
-  const effects = () => {
-    if (fx.createCustomer && customerId) {
-      addPerson(customerFromEntry(entry, customerId, today));
-      patchEntry(entryId, { customerId });
-    }
-    if (fx.setDitto && customerId) setDitto(customerId, today);
-  };
-  if (IS_SUPABASE) serverSide(effects);
-  else effects();
+  // Real accounts: move_customer_card() sets ditto_since on `on_ditto`.
+  const prevDitto = person.dittoSince;
+  if (fx.setDitto) {
+    const apply = () => setDitto(entryId, today);
+    if (IS_SUPABASE) serverSide(apply);
+    else apply();
+  }
+
+  const isCustomerNow = isSaleBand(band) || person.bizClass === "customer";
+  const becameCustomer =
+    isSaleBand(band) && !isSaleBand(prevBand) && person.bizClass !== "customer";
 
   return {
     ok: true,
     move,
     band,
-    customerId,
-    becameCustomer: fx.createCustomer,
+    customerId: isCustomerNow ? entryId : null,
+    becameCustomer,
     setDitto: fx.setDitto,
     undo: () => {
       updateCustomerPipeline((s) => ({ moves: s.moves.filter((m) => m.id !== move.id) }));
       restoreCard(entryId, stored ? card : null);
-      // Real accounts: deleting the move does this in the database.
-      const revert = () => {
-        if (fx.setDitto && customerId && !fx.createCustomer)
-          setDitto(customerId, existing?.dittoSince);
-        if (fx.createCustomer) patchEntry(entryId, { customerId: null });
-      };
-      if (IS_SUPABASE) serverSide(revert);
-      else revert();
-      if (fx.createCustomer && customerId) dropCreatedCustomer(customerId);
+      // Real accounts: customer_moves_after_delete restores card + clears ditto_since.
+      if (fx.setDitto) {
+        const revert = () => setDitto(entryId, prevDitto);
+        if (IS_SUPABASE) serverSide(revert);
+        else revert();
+      }
     },
   };
 }
 
-/** Your list's "Start": you're reaching out, so the name moves to Contact. */
+/** Start reaching out: move contact to Contact on the customer pipeline. */
 export function startListEntry(entryId: string): CustomerMoveResult {
   return moveCustomerCard(entryId, "contact");
 }
 
 /**
- * Board "Add someone": a new name on the list (yours by default) that goes
- * straight to a column, Contact unless another is given (someone met in the
- * marketplace is a contact made).
+ * Add a new unified Contact and place them directly in `column` (default "contact").
  */
 export function addCustomerContact(input: ListEntryInput & { column?: string }): EntryResult {
   const r = addListEntry(input);
@@ -331,6 +383,7 @@ export function addCustomerContact(input: ListEntryInput & { column?: string }):
   return {
     ok: true,
     entry: r.entry,
+    person: r.person,
     undo: () => {
       if (moved.ok) moved.undo();
       r.undo();
@@ -339,33 +392,43 @@ export function addCustomerContact(input: ListEntryInput & { column?: string }):
 }
 
 /**
- * Put a name on the recruiting pipeline too: a new prospect sponsored by the
- * list's owner, linked to the entry. One name can be on both boards.
+ * Put an existing unified Contact onto the recruiting pipeline too (ZERO
+ * duplicate `people` rows — opens a `pipeline_cards` row on the same `people.id`).
  */
+export function addContactToRecruiting(
+  personId: string,
+  column = "contact",
+): { person: CrmPerson; undo: () => void } | null {
+  const viewer = getViewer();
+  const person = actor() ? visibleContact(personId) : undefined;
+  if (!viewer || !person) return null;
+  const people = usePeopleStore.getState().people;
+  const privacy = getUplinePrivacyMap();
+  if (
+    !canEditContactFor(viewer, person, privacy, people) ||
+    !canEditRecruitingFor(viewer, person, privacy, people)
+  ) {
+    return null;
+  }
+  if (pipeline().cards.some((c) => c.personId === personId && !c.droppedAt)) return null;
+  const r = movePipelineCard(personId, column);
+  if (!r.ok) return null;
+  return { person, undo: r.undo };
+}
+
+/** Compatibility alias for `addContactToRecruiting` (never duplicates `people`). */
 export function addEntryToRecruiting(
   entryId: string,
 ): { person: CrmPerson; undo: () => void } | null {
-  const entry = actor() ? visibleEntry(entryId) : undefined;
-  if (!entry || entry.prospectId) return null;
-  const r = addPipelineProspect({
-    name: entry.name,
-    phone: entry.phone ?? undefined,
-    source: entry.howKnown ?? undefined,
-    sponsorId: entry.ownerId,
-    rating: entry.rating,
-  });
-  if (!r) return null;
-  patchEntry(entryId, { prospectId: r.person.id });
-  return {
-    person: r.person,
-    undo: () => {
-      patchEntry(entryId, { prospectId: null });
-      r.undo();
-    },
-  };
+  return addContactToRecruiting(entryId, "contact");
 }
 
-/** Non-reactive lookup (for movers and dialogs): the entry, when the viewer may see it. */
+/** Non-reactive compatibility lookup: active visible contact projected as `ListEntry`. */
 export function getListEntry(id: string): ListEntry | undefined {
-  return visibleEntry(id);
+  const person = visibleContact(id);
+  if (!person) return undefined;
+  const card = customerPipeline().cards.find((c) => c.entryId === id);
+  const band = card ? cardBand(card.column, customerPipeline().steps) : "start";
+  const onRecruiting = pipeline().cards.some((c) => c.personId === id && !c.droppedAt);
+  return personToListEntry(person, { onRecruiting, onSaleBand: isSaleBand(band) });
 }
