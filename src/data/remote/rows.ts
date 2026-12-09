@@ -15,7 +15,7 @@
  */
 import { format } from "date-fns";
 import type { Tables } from "./database.types";
-import type { CrmPerson, StageChange } from "@/stores/peopleStore";
+import { isContact, type CrmPerson, type StageChange } from "@/stores/peopleStore";
 import type { CrmEvent, EventSeries } from "@/stores/eventsStore";
 import type { RepeatFreq } from "@/data/recurrence/rule";
 import { cleanTime } from "@/data/eventTimes";
@@ -69,13 +69,13 @@ import type {
   Speaker,
 } from "@/data/library/types";
 import type {
-  MilestoneCode,
   PipelineCard,
   PipelineMove,
   PipelineStep,
+  RecruitingBand,
+  RecruitingStepBand,
   StatRequest,
   StatShare,
-  RecruitingStepBand,
   StepHide,
   TeamSetting,
 } from "@/data/pipeline/types";
@@ -84,12 +84,16 @@ import type {
   CustomerCard,
   CustomerMove,
   CustomerStep,
-  ListEntry,
-  ListRating,
 } from "@/data/customerPipeline/types";
 import type { Deputy, FeatureKey, FeatureSwitch } from "@/data/team/types";
 import { asRating } from "@/data/rating";
 import type { CardNote, CardTask } from "@/data/cardTasks/types";
+import type {
+  ContactsAccess,
+  RecruitingAccess,
+  SalesAccess,
+  UplinePrivacy,
+} from "@/data/uplinePrivacy/types";
 
 export type Row = Record<string, unknown>;
 type R<T extends keyof import("./database.types").Database["public"]["Tables"]> = Partial<
@@ -119,7 +123,14 @@ const numNull = (v: unknown): number | null => (v === null || v === undefined ? 
 // People, events, attendance
 // ---------------------------------------------------------------------------
 
-export function personFromRow(r: R<"people">): CrmPerson {
+/**
+ * A `people` row as a person. The signed-in person's own tags are dropped here
+ * (`viewerId`): nobody sees their own tags (visibleTags in data/pipeline/rules),
+ * so they are not in the app's state, exports or anything derived. The stored
+ * tags are never overwritten: an update sends only the columns that changed,
+ * and the state and its baseline both have no tags for this row.
+ */
+export function personFromRow(r: R<"people">, viewerId?: string): CrmPerson {
   const history = (r.stage_history as unknown as StageChange[] | null) ?? [];
   return {
     id: r.id!,
@@ -134,20 +145,29 @@ export function personFromRow(r: R<"people">): CrmPerson {
     businessStartDate: opt(r.business_start_date),
     joinedDate: opt(r.joined_date),
     ownerId: r.owner_id ?? null,
+    listTier: opt(r.list_tier) as CrmPerson["listTier"],
+    rating: asRating(r.rating) ?? undefined,
+    howKnown: opt(r.how_known),
+    addedBy: opt(r.added_by),
     monthlyVolume: num(r.monthly_volume),
     notes: opt(r.notes),
     pipelineStage: opt(r.pipeline_stage) as CrmPerson["pipelineStage"],
     stageHistory: history.length ? history : undefined,
-    tags: r.tags?.length ? r.tags : undefined,
+    tags: r.tags?.length && r.id !== viewerId ? r.tags : undefined,
     lastUpdatedAt: iso(r.last_updated_at) ?? undefined,
     losUid: opt(r.los_uid),
     dittoSince: opt(r.ditto_since),
     referredBy: r.referred_by ?? null,
-    referredByEntry: r.referred_by_entry ?? null,
+    archivedAt: iso(r.archived_at),
+    archivedBy: r.archived_by ?? null,
   };
 }
 
 export function personToRow(p: CrmPerson): Row {
+  const contact = isContact(p);
+  const contactOwner = contact ? (p.ownerId ?? p.sponsorId ?? null) : null;
+  const archivedAt = contact ? iso(p.archivedAt) : null;
+  const archivedBy = archivedAt ? (p.archivedBy ?? null) : null;
   return {
     id: p.id,
     name: p.name,
@@ -157,10 +177,14 @@ export function personToRow(p: CrmPerson): Row {
     ibo_number: nul(p.iboNumber),
     ltd_number: nul(p.ltdNumber),
     location: nul(p.location),
-    sponsor_id: p.bizClass === "customer" ? null : (p.sponsorId ?? null),
+    sponsor_id: contact ? contactOwner : (p.sponsorId ?? null),
     business_start_date: nul(p.businessStartDate),
     joined_date: nul(p.joinedDate),
-    owner_id: p.bizClass === "customer" ? (p.ownerId ?? null) : null,
+    owner_id: contact ? contactOwner : null,
+    list_tier: nul(p.listTier),
+    rating: nul(p.rating),
+    how_known: nul(p.howKnown),
+    added_by: nul(p.addedBy),
     monthly_volume: nul(p.monthlyVolume),
     notes: nul(p.notes),
     pipeline_stage: nul(p.pipelineStage),
@@ -170,7 +194,8 @@ export function personToRow(p: CrmPerson): Row {
     los_uid: nul(p.losUid),
     ditto_since: nul(p.dittoSince),
     referred_by: p.referredBy ?? null,
-    referred_by_entry: p.referredByEntry ?? null,
+    archived_at: archivedAt,
+    archived_by: archivedBy,
   };
 }
 
@@ -683,7 +708,10 @@ export function homeLayoutFromRow(r: R<"dashboard_layouts">): [string, HomeLayou
 }
 
 export function homeLayoutToRow(personId: string, l: HomeLayout): Row {
-  return { person_id: personId, layout: { order: [...l.order], side: [...l.side] } };
+  // `hidden` only when something is hidden: a layout nobody hid from stays the two-key shape.
+  const layout: Record<string, string[]> = { order: [...l.order], side: [...l.side] };
+  if (l.hidden?.length) layout.hidden = [...l.hidden];
+  return { person_id: personId, layout };
 }
 
 // ---------------------------------------------------------------------------
@@ -1180,7 +1208,7 @@ export function hideToRow(h: StepHide): Row {
   return { person_id: h.personId, step_id: h.stepId, created_at: iso(h.createdAt) };
 }
 
-/** `column_id` and `entered_at` only change through moves (see the cards binding). */
+/** `column_id`, `entered_at`, `revisit_at`, and `revisit_note` only change through moves (see the cards binding). */
 export function cardFromRow(r: R<"pipeline_cards">): PipelineCard {
   return {
     personId: r.person_id!,
@@ -1189,6 +1217,8 @@ export function cardFromRow(r: R<"pipeline_cards">): PipelineCard {
     rating: asRating(r.rating) ?? (r.hot ? "hot" : null),
     source: r.source ?? null,
     droppedAt: iso(r.dropped_at),
+    revisitAt: r.revisit_at ?? null,
+    revisitNote: r.revisit_note ?? null,
     updatedAt: isoOr(r.updated_at),
   };
 }
@@ -1204,6 +1234,8 @@ export function cardToRow(c: PipelineCard): Row {
     hot: c.rating === "hot",
     source: c.source,
     dropped_at: iso(c.droppedAt),
+    revisit_at: c.revisitAt ?? null,
+    revisit_note: c.revisitNote ?? null,
   };
 }
 
@@ -1214,7 +1246,7 @@ export function moveFromRow(r: R<"pipeline_moves">): PipelineMove {
     ownerId: r.owner_id ?? "",
     from: r.from_column ?? null,
     to: r.to_column!,
-    milestone: r.milestone as MilestoneCode,
+    milestone: r.milestone as RecruitingBand,
     movedAt: isoOr(r.moved_at),
     movedBy: r.moved_by ?? "",
   };
@@ -1235,11 +1267,26 @@ export function moveToRow(m: PipelineMove): Row {
 
 /** Postgres `time` ("19:00:00") as the app keeps it ("19:00"). */
 export const hhmm = (v: string | null | undefined): string | null => (v ? v.slice(0, 5) : null);
+function parseStepTargets(raw: unknown): Record<string, number> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const n = Number(v);
+    if (Number.isInteger(n) && n >= 1 && n <= 100) out[k] = n;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
 export function teamSettingFromRow(r: R<"pipeline_team_settings">): TeamSetting {
   const t1 = r.target_contact_to_meeting;
+  const c1 = r.target_customer_contact_to_meeting;
+  const hot = r.checkin_hot_months;
   return {
     personId: r.person_id!,
     mg1Goal: r.mg1_goal ?? null,
+    customerMeetingGoal: r.customer_meeting_goal ?? null,
+    personalMg1Goal: r.personal_mg1_goal ?? null,
+    personalCustomerMeetingGoal: r.personal_customer_meeting_goal ?? null,
     targets:
       t1 === null || t1 === undefined
         ? null
@@ -1248,18 +1295,56 @@ export function teamSettingFromRow(r: R<"pipeline_team_settings">): TeamSetting 
             meetingToPlan: Number(r.target_meeting_to_plan),
             planToRegistered: Number(r.target_plan_to_registered),
           },
+    customerTargets:
+      c1 === null ||
+      c1 === undefined ||
+      r.target_customer_meeting_to_sale == null ||
+      r.target_customer_sale_to_ditto == null
+        ? null
+        : {
+            contactToMeeting: Number(c1),
+            meetingToSale: Number(r.target_customer_meeting_to_sale),
+            saleToDitto: Number(r.target_customer_sale_to_ditto),
+          },
+    stepTargets: parseStepTargets(r.step_targets),
+    // The four are all set or all null (a check constraint); one missing is none.
+    checkIns:
+      hot === null ||
+      hot === undefined ||
+      r.checkin_warm_months == null ||
+      r.checkin_cold_months == null ||
+      r.checkin_not_interested_months == null
+        ? null
+        : {
+            hot: Number(hot),
+            warm: Number(r.checkin_warm_months),
+            cold: Number(r.checkin_cold_months),
+            notInterested: Number(r.checkin_not_interested_months),
+          },
     updatedAt: isoOr(r.updated_at),
   };
 }
 
 /** `updated_at` is stamped by the database: never sent. */
 export function teamSettingToRow(t: TeamSetting): Row {
+  const stepTargets = t.stepTargets && Object.keys(t.stepTargets).length > 0 ? t.stepTargets : null;
   return {
     person_id: t.personId,
     mg1_goal: t.mg1Goal,
+    customer_meeting_goal: t.customerMeetingGoal ?? null,
+    personal_mg1_goal: t.personalMg1Goal ?? null,
+    personal_customer_meeting_goal: t.personalCustomerMeetingGoal ?? null,
     target_contact_to_meeting: t.targets?.contactToMeeting ?? null,
     target_meeting_to_plan: t.targets?.meetingToPlan ?? null,
     target_plan_to_registered: t.targets?.planToRegistered ?? null,
+    target_customer_contact_to_meeting: t.customerTargets?.contactToMeeting ?? null,
+    target_customer_meeting_to_sale: t.customerTargets?.meetingToSale ?? null,
+    target_customer_sale_to_ditto: t.customerTargets?.saleToDitto ?? null,
+    step_targets: stepTargets,
+    checkin_hot_months: t.checkIns?.hot ?? null,
+    checkin_warm_months: t.checkIns?.warm ?? null,
+    checkin_cold_months: t.checkIns?.cold ?? null,
+    checkin_not_interested_months: t.checkIns?.notInterested ?? null,
   };
 }
 
@@ -1302,50 +1387,8 @@ export function statRequestToRow(q: StatRequest): Row {
 }
 
 // ---------------------------------------------------------------------------
-// Your list and the customer pipeline (src/data/customerPipeline)
+// Customer pipeline (src/data/customerPipeline)
 // ---------------------------------------------------------------------------
-
-export function listEntryFromRow(r: R<"list_entries">): ListEntry {
-  return {
-    id: r.id!,
-    ownerId: r.owner_id!,
-    name: r.name ?? "",
-    howKnown: r.how_known ?? null,
-    phone: r.phone ?? null,
-    email: r.email ?? null,
-    notes: r.notes ?? null,
-    rating: asRating(r.rating) as ListRating | null,
-    customerId: r.customer_id ?? null,
-    prospectId: r.prospect_id ?? null,
-    referredBy: r.referred_by ?? null,
-    referredByEntry: r.referred_by_entry ?? null,
-    addedBy: r.added_by ?? r.owner_id ?? "",
-    createdAt: isoOr(r.created_at),
-    updatedAt: isoOr(r.updated_at),
-  };
-}
-
-/**
- * `customer_id` is the database's (move_customer_card() sets it) and
- * `updated_at` is stamped on every change: neither is sent.
- */
-export function listEntryToRow(e: ListEntry): Row {
-  return {
-    id: e.id,
-    owner_id: e.ownerId,
-    name: e.name,
-    how_known: e.howKnown,
-    phone: e.phone,
-    email: e.email,
-    notes: e.notes,
-    rating: e.rating,
-    prospect_id: e.prospectId,
-    referred_by: e.referredBy ?? null,
-    referred_by_entry: e.referredByEntry ?? null,
-    added_by: e.addedBy || null,
-    created_at: iso(e.createdAt),
-  };
-}
 
 export function customerStepFromRow(r: R<"customer_steps">): CustomerStep {
   return {
@@ -1377,12 +1420,14 @@ export function customerHideToRow(h: StepHide): Row {
   return { person_id: h.personId, step_id: h.stepId, created_at: iso(h.createdAt) };
 }
 
-/** `column_id` and `entered_at` only change through moves (see the cards binding). */
+/** `column_id`, `entered_at`, `revisit_at`, and `revisit_note` only change through moves (see the cards binding). */
 export function customerCardFromRow(r: R<"customer_cards">): CustomerCard {
   return {
     entryId: r.entry_id!,
     column: r.column_id ?? "not_contacted",
     enteredAt: isoOr(r.entered_at),
+    revisitAt: r.revisit_at ?? null,
+    revisitNote: r.revisit_note ?? null,
     updatedAt: isoOr(r.updated_at),
   };
 }
@@ -1393,6 +1438,8 @@ export function customerCardToRow(c: CustomerCard): Row {
     entry_id: c.entryId,
     column_id: c.column,
     entered_at: iso(c.enteredAt),
+    revisit_at: c.revisitAt ?? null,
+    revisit_note: c.revisitNote ?? null,
   };
 }
 
@@ -1539,5 +1586,29 @@ export function featureSwitchToRow(s: FeatureSwitch): Row {
     enabled: s.enabled,
     updated_by: nul(s.updatedBy),
     updated_at: iso(s.updatedAt),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Upline privacy (src/data/uplinePrivacy)
+// ---------------------------------------------------------------------------
+
+export function uplinePrivacyFromRow(r: R<"upline_privacy">): UplinePrivacy {
+  return {
+    personId: r.person_id!,
+    contactsAccess: (r.contacts_access as ContactsAccess) ?? "edit",
+    salesAccess: (r.sales_access as SalesAccess) ?? "detailed",
+    recruitingAccess: (r.recruiting_access as RecruitingAccess) ?? "edit",
+    updatedAt: isoOr(r.updated_at),
+  };
+}
+
+export function uplinePrivacyToRow(p: UplinePrivacy): Row {
+  return {
+    person_id: p.personId,
+    contacts_access: p.contactsAccess,
+    sales_access: p.salesAccess,
+    recruiting_access: p.recruitingAccess,
+    updated_at: iso(p.updatedAt) ?? new Date().toISOString(),
   };
 }

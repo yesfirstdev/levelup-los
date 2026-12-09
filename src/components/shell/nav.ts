@@ -8,7 +8,6 @@ import {
   Kanban,
   LayoutDashboard,
   Library,
-  ListChecks,
   Megaphone,
   MessageCircle,
   Network,
@@ -32,7 +31,6 @@ export type NavPath =
   | "/people"
   | "/mindmap"
   | "/events"
-  | "/customers"
   | "/wallet"
   | "/campaigns"
   | "/reports"
@@ -41,24 +39,25 @@ export type NavPath =
 /** Which live count a nav item shows as an amber badge. */
 export type NavBadge = "chats" | "inbox" | "events";
 
-/** The four sides of the business: the phone tabs and the sidebar sections. */
+/** The four sides of the business: the phone tabs and the grouped sidebar sections. */
 export type NavCategory = "growth" | "customers" | "team" | "events";
-
-/** `/customers` tabs, as the route's `tab` search param (undefined: the pipeline). */
-export type CustomersTabParam = "list" | "customers";
 
 export interface NavItem {
   to: NavPath;
   label: string;
-  /** Shorter label for the phone section links ("Pipeline" for "Recruiting pipeline"). */
+  /** Shorter label for the phone section links. */
   short?: string;
   icon: LucideIcon;
   /** Only active on an exact match (Home). */
   exact?: boolean;
-  /** `/customers` items: which tab (they are tabs of one page). */
-  customersTab?: CustomersTabParam | null;
   /** Your own profile (`/people/<you>`, your growth path) instead of `to`. */
   profile?: boolean;
+  /** Pre-selects Customer vs Recruiting board on unified `/pipeline`. */
+  pipelineBoard?: "customer" | "recruiting";
+  /** Pre-filters `/people` to customers (pipeline, buyers, or Ditto), sorted by monthly spend. */
+  peoplePreset?: "customers";
+  /** Keep visible (greyed out with a lock) for new apprentices before this area unlocks. */
+  showWhenLocked?: boolean;
   badge?: NavBadge;
   /** Shown only when this area is unlocked for the person (src/data/unlocks.ts). */
   area: UnlockArea;
@@ -73,12 +72,10 @@ export interface NavSection {
 }
 
 /**
- * The navigation, by the sides of the business: Personal growth, Customers
- * (customer sales), My team (recruiting) and Events, then More. The desktop
- * sidebar shows every section; on phones the four categories are the tabs and
- * Home, Chats and the Inbox sit in the top bar. Items show only when their
- * area is unlocked; Chats, Library and Campaigns also follow the team's
- * feature switches.
+ * The navigation, by the four sides of the business: Personal, Customers,
+ * My team and Events, then More. The desktop sidebar shows every section;
+ * on phones the four category tabs sit evenly around the Log button and
+ * Home, Chats and the Inbox sit in the top bar.
  */
 export const NAV_SECTIONS: NavSection[] = [
   {
@@ -89,11 +86,12 @@ export const NAV_SECTIONS: NavSection[] = [
     ],
   },
   {
-    label: "Personal growth",
+    label: "Personal",
     category: "growth",
     items: [
       { to: "/learning", label: "Learning", icon: BookOpen, area: "learning" },
       { to: "/library", label: "Library", icon: Library, area: "library" },
+      { to: "/people", label: "People", icon: Users, area: "people" },
       { to: "/people", label: "My path", icon: Route, profile: true, area: "profile" },
     ],
   },
@@ -102,25 +100,19 @@ export const NAV_SECTIONS: NavSection[] = [
     category: "customers",
     items: [
       {
-        to: "/customers",
+        to: "/pipeline",
         label: "Customer pipeline",
         short: "Pipeline",
         icon: Kanban,
-        customersTab: null,
+        pipelineBoard: "customer",
         area: "customers",
       },
       {
-        to: "/customers",
-        label: "Your list",
-        icon: ListChecks,
-        customersTab: "list",
-        area: "customers",
-      },
-      {
-        to: "/customers",
+        to: "/people",
         label: "Customers",
+        short: "Customers",
         icon: Contact,
-        customersTab: "customers",
+        peoplePreset: "customers",
         area: "customers",
       },
     ],
@@ -134,10 +126,17 @@ export const NAV_SECTIONS: NavSection[] = [
         label: "Recruiting pipeline",
         short: "Pipeline",
         icon: Kanban,
-        area: "pipeline",
+        pipelineBoard: "recruiting",
+        showWhenLocked: true,
+        area: "team",
       },
-      { to: "/mindmap", label: "Team map", icon: Network, area: "team" },
-      { to: "/people", label: "People", icon: Users, area: "people" },
+      {
+        to: "/mindmap",
+        label: "Team map",
+        icon: Network,
+        showWhenLocked: true,
+        area: "team",
+      },
     ],
   },
   {
@@ -160,33 +159,14 @@ export const NAV_SECTIONS: NavSection[] = [
 
 /** The phone tab for each category. */
 export const CATEGORY_TAB: Record<NavCategory, { label: string; icon: LucideIcon }> = {
-  growth: { label: "Growth", icon: Sprout },
+  growth: { label: "Personal", icon: Sprout },
   customers: { label: "Customers", icon: ShoppingBag },
-  team: { label: "Team", icon: Users },
+  team: { label: "My team", icon: Users },
   events: { label: "Events", icon: CalendarDays },
 };
 
-/**
- * Categories whose pages get the phone section links (Learning · Library ·
- * My path). Customers is one page with its own tabs, so it needs none.
- */
-export const SECTION_LINKS: readonly NavCategory[] = ["growth", "team", "events"];
-
-/**
- * The new apprentice's sidebar (until First sponsor): five things, no
- * grouping (docs/design/mvp-mockup.html "A brand-new apprentice"). Chats, the
- * Inbox and the Library join when the team switches them on.
- */
-export const STARTER_NAV: NavItem[] = [
-  { to: "/", label: "Home", icon: LayoutDashboard, exact: true, area: "home" },
-  { to: "/chats", label: "Chats", icon: MessageCircle, badge: "chats", area: "chats" },
-  { to: "/inbox", label: "Inbox", icon: Bell, badge: "inbox", area: "inbox" },
-  { to: "/customers", label: "Customers", icon: Contact, area: "customers" },
-  { to: "/events", label: "Events", icon: CalendarDays, badge: "events", area: "events" },
-  { to: "/learning", label: "Learning", icon: BookOpen, area: "learning" },
-  { to: "/library", label: "Library", icon: Library, area: "library" },
-  { to: "/wallet", label: "Wallet", icon: Wallet, area: "wallet" },
-];
+/** Categories whose pages get the phone section links above the content. */
+export const SECTION_LINKS: readonly NavCategory[] = ["growth", "customers", "team", "events"];
 
 /** The app path without the deployment's base path (GitHub Pages serves under /crm/). */
 export function appPath(pathname: string, base: string = import.meta.env.BASE_URL): string {
@@ -203,12 +183,18 @@ export function underPath(pathname: string, base: string): boolean {
 export const inAny = (pathname: string, bases: string[]) =>
   bases.some((b) => underPath(pathname, b));
 
-/** Where the app is: the path, the `/customers` tab, and whose profile is yours. */
+/** Where the app is: the path, relevant query params, and whose profile is yours. */
 export interface NavLocation {
   /** The app path (without the deploy base). */
   pathname: string;
-  /** The `tab` search param. */
+  /** The `board` search param on `/pipeline` (`"customer"` | `"recruiting"`). */
+  board?: string;
+  /** The `cust` search param on `/people` (`"customers"` highlights the Customers nav item). */
+  cust?: string;
+  /** Legacy search param kept optional for compatibility. */
   tab?: string;
+  /** Default board when `/pipeline` has no explicit `?board=` (depends on whether team is unlocked). */
+  defaultBoard?: "customer" | "recruiting";
   /** Your person id (your profile is "My path", other profiles are People). */
   me: string;
 }
@@ -217,12 +203,25 @@ export interface NavLocation {
 export function itemActive(item: NavItem, loc: NavLocation): boolean {
   const mine = underPath(loc.pathname, `/people/${loc.me}`);
   if (item.profile) return mine;
-  if (item.to === "/people") return underPath(loc.pathname, "/people") && !mine;
-  if (item.exact) return loc.pathname === item.to;
-  if (item.customersTab !== undefined) {
-    const tab = loc.tab === "list" || loc.tab === "customers" ? loc.tab : null;
-    return underPath(loc.pathname, item.to) && tab === item.customersTab;
+  if (item.peoplePreset === "customers") {
+    return loc.pathname === "/people" && loc.cust === "customers";
   }
+  if (item.to === "/people") {
+    return (
+      underPath(loc.pathname, "/people") &&
+      !mine &&
+      !(loc.pathname === "/people" && loc.cust === "customers")
+    );
+  }
+  if (item.pipelineBoard) {
+    if (!underPath(loc.pathname, "/pipeline")) return false;
+    const effective =
+      loc.board === "customer" || loc.board === "recruiting"
+        ? loc.board
+        : (loc.defaultBoard ?? "recruiting");
+    return effective === item.pipelineBoard;
+  }
+  if (item.exact) return loc.pathname === item.to;
   return underPath(loc.pathname, item.to);
 }
 

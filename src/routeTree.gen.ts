@@ -30,6 +30,7 @@ import { Route as InviteTokenRouteImport } from './routes/invite.$token'
 import { Route as LibraryIndexRouteImport } from './routes/library.index'
 import { Route as LibraryChannelIdRouteImport } from './routes/library.$channelId'
 import { Route as LibraryTalksRouteImport } from './routes/library.talks'
+import { Route as OauthAuthorizeRouteImport } from './routes/oauth.authorize'
 import { Route as PeopleIndexRouteImport } from './routes/people.index'
 import { Route as PeopleIdRouteImport } from './routes/people.$id'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
@@ -142,6 +143,11 @@ const LibraryTalksRoute = LibraryTalksRouteImport.update({
   path: '/library/talks',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OauthAuthorizeRoute = OauthAuthorizeRouteImport.update({
+  id: '/oauth/authorize',
+  path: '/oauth/authorize',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PeopleIndexRoute = PeopleIndexRouteImport.update({
   id: '/people/',
   path: '/people/',
@@ -192,6 +198,7 @@ export interface FileRoutesByFullPath {
   '/invite/$token': typeof InviteTokenRoute
   '/library/$channelId': typeof LibraryChannelIdRoute
   '/library/talks': typeof LibraryTalksRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/people/$id': typeof PeopleIdRoute
   '/settings/feedback': typeof SettingsFeedbackRoute
   '/settings/team': typeof SettingsTeamRoute
@@ -221,6 +228,7 @@ export interface FileRoutesByTo {
   '/invite/$token': typeof InviteTokenRoute
   '/library/$channelId': typeof LibraryChannelIdRoute
   '/library/talks': typeof LibraryTalksRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/people/$id': typeof PeopleIdRoute
   '/settings/feedback': typeof SettingsFeedbackRoute
   '/settings/team': typeof SettingsTeamRoute
@@ -251,6 +259,7 @@ export interface FileRoutesById {
   '/invite/$token': typeof InviteTokenRoute
   '/library/$channelId': typeof LibraryChannelIdRoute
   '/library/talks': typeof LibraryTalksRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/people/$id': typeof PeopleIdRoute
   '/settings/feedback': typeof SettingsFeedbackRoute
   '/settings/team': typeof SettingsTeamRoute
@@ -282,6 +291,7 @@ export interface FileRouteTypes {
     | '/invite/$token'
     | '/library/$channelId'
     | '/library/talks'
+    | '/oauth/authorize'
     | '/people/$id'
     | '/settings/feedback'
     | '/settings/team'
@@ -311,6 +321,7 @@ export interface FileRouteTypes {
     | '/invite/$token'
     | '/library/$channelId'
     | '/library/talks'
+    | '/oauth/authorize'
     | '/people/$id'
     | '/settings/feedback'
     | '/settings/team'
@@ -340,6 +351,7 @@ export interface FileRouteTypes {
     | '/invite/$token'
     | '/library/$channelId'
     | '/library/talks'
+    | '/oauth/authorize'
     | '/people/$id'
     | '/settings/feedback'
     | '/settings/team'
@@ -370,6 +382,7 @@ export interface RootRouteChildren {
   InviteTokenRoute: typeof InviteTokenRoute
   LibraryChannelIdRoute: typeof LibraryChannelIdRoute
   LibraryTalksRoute: typeof LibraryTalksRoute
+  OauthAuthorizeRoute: typeof OauthAuthorizeRoute
   PeopleIdRoute: typeof PeopleIdRoute
   SettingsFeedbackRoute: typeof SettingsFeedbackRoute
   SettingsTeamRoute: typeof SettingsTeamRoute
@@ -530,6 +543,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LibraryTalksRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oauth/authorize': {
+      id: '/oauth/authorize'
+      path: '/oauth/authorize'
+      fullPath: '/oauth/authorize'
+      preLoaderRoute: typeof OauthAuthorizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/people/': {
       id: '/people/'
       path: '/people'
@@ -594,6 +614,7 @@ const rootRouteChildren: RootRouteChildren = {
   InviteTokenRoute: InviteTokenRoute,
   LibraryChannelIdRoute: LibraryChannelIdRoute,
   LibraryTalksRoute: LibraryTalksRoute,
+  OauthAuthorizeRoute: OauthAuthorizeRoute,
   PeopleIdRoute: PeopleIdRoute,
   SettingsFeedbackRoute: SettingsFeedbackRoute,
   SettingsTeamRoute: SettingsTeamRoute,

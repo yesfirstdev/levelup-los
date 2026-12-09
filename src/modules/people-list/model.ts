@@ -1,73 +1,113 @@
 /**
- * People list: row model, filters and sorting (no React components here).
+ * People list: row model, filters, URL search params and sorting.
  */
 import { useMemo } from "react";
 import { addYears, differenceInCalendarDays } from "date-fns";
 import {
+  EMPTY_CONTACT_SPEND,
+  PERSON_TYPE_LABEL,
+  REFERRAL_SOURCE_TAG,
   apprenticeAlertLevel,
+  bizClassLabel,
+  canArchiveContactFor,
+  canEditContactFor,
+  canSeeRecruitingFor,
+  contactOwnerId,
   daysSince,
   downlineIds,
   effectiveBizClass,
   getPersonShowRate,
+  isArchived,
+  isContact,
+  isTeamMember,
   lastSale,
   localDate,
   missingRequiredFields,
   parseDate,
-  PERSON_TYPE_LABEL,
-  REFERRAL_SOURCE_TAG,
-  bizClassLabel,
-  usePersonKinds,
+  prospectCheckIn,
+  useArchivedContacts,
+  useCheckInSettings,
+  useContactMetricsMap,
   useContactSettings,
   useCurrentUser,
+  useCustomerBoard,
+  useCustomerColumns,
   useEvents,
   useLastContactMap,
+  usePersonKinds,
+  usePipelineCards,
+  usePipelineColumns,
+  useRecruitingBoard,
   useSales,
+  useStageNames,
+  useUplinePrivacyMap,
   useVisibleAttendances,
-  useVisiblePeople,
+  useVisibleContacts,
+  useVisibleTeamMembers,
+  visibleTags,
   type ApprenticeAlert,
   type BizClass,
+  type BoardCard,
+  type ContactRating,
+  type ContactSpendMetrics,
   type CrmPerson,
+  type ListTier,
   type PersonType,
+  type ProspectCheckIn,
   type Sale,
 } from "@/data";
 import type { Tone } from "@/components/brand";
 import { listParam, parseListParam, toggleInList } from "@/lib/searchList";
 
-export type Segment = "business" | "customers";
-/**
- * What the stage filter and the stage column offer: a prospect-class person is
- * a Contact, a Prospect or Filtered (`PersonType`); apprentices and IBOs are
- * as before.
- */
+export type Segment = "contacts" | "team";
+export type ContactsScope = "team" | "mine";
+
 export type StageKey = PersonType | "apprentice" | "ibo";
+export type TeamStageKey = "apprentice" | "ibo";
 export type StageFilter = "all" | StageKey;
-/** The stored classes a bulk "Change stage" can set (never the derived types). */
 export type ClassKey = "prospect" | "apprentice" | "ibo";
 export type AttentionFilter = "any" | "contact" | "missing" | "anniversary" | "followup";
+export type TierFilter = ListTier;
+export type RatingFilter = ContactRating;
+export type CustomerStatusFilter =
+  | "customers"
+  | "active_customer"
+  | "first_sale"
+  | "on_ditto"
+  | "in_progress"
+  | "not_contacted"
+  | "out";
+export type RecruitingStatusFilter = string;
 export type SortKey =
   | "name"
   | "lastContact"
+  | "tier"
+  | "rating"
+  | "ltv"
+  | "monthlyAvg"
   | "stage"
   | "showRate"
   | "followUp"
-  | "volume"
   | "lastPurchase"
   | "updated";
 
 export const SORT_OPTIONS: Record<Segment, { value: SortKey; label: string }[]> = {
-  business: [
+  contacts: [
+    { value: "name", label: "Name" },
+    { value: "lastContact", label: "Longest since contact" },
+    { value: "tier", label: "List tier" },
+    { value: "rating", label: "Heat" },
+    { value: "ltv", label: "LTV" },
+    { value: "monthlyAvg", label: "Monthly Avg Spend" },
+    { value: "lastPurchase", label: "Last purchase" },
+    { value: "updated", label: "Recently updated" },
+  ],
+  team: [
     { value: "name", label: "Name" },
     { value: "lastContact", label: "Longest since contact" },
     { value: "stage", label: "Stage" },
     { value: "showRate", label: "Show rate" },
     { value: "followUp", label: "Next follow-up" },
-    { value: "updated", label: "Recently updated" },
-  ],
-  customers: [
-    { value: "name", label: "Name" },
-    { value: "lastContact", label: "Longest since contact" },
-    { value: "volume", label: "Monthly volume" },
-    { value: "lastPurchase", label: "Last purchase" },
     { value: "updated", label: "Recently updated" },
   ],
 };
@@ -89,35 +129,48 @@ export const MISSING_LABEL: Record<string, string> = {
 };
 
 export interface ContactState {
-  /** Last contact date, if any. */
   date?: string;
-  /** Whole days since the last contact (null = never). */
   days: number | null;
-  /** good: within the goal; warn: overdue; bad: more than twice the goal or never. */
   tone: Tone;
   overdue: boolean;
-  /** Goal in days for this person (team or customer setting). */
   limit: number;
+}
+
+export interface StatusInfo<K extends string = string> {
+  key: K;
+  label: string;
+}
+
+export interface RecruitingStatusInfo {
+  key: string;
+  label: string;
+  inPipeline: boolean;
+  isPrivate: boolean;
 }
 
 export interface PersonRow {
   person: CrmPerson;
-  /** Stage after the automatic apprentice -> IBO promotion. */
+  segment: Segment;
+  archived: boolean;
   stage: BizClass;
-  /** Contact, Prospect or Filtered for a prospect-class person; null for everyone else. */
   type: PersonType | null;
-  /** Tagged "Referral source", by hand or from a card in a Referral source column. */
+  listTier: ListTier | null;
+  rating: ContactRating | null;
+  spend: ContactSpendMetrics;
+  customerStatus: StatusInfo<CustomerStatusFilter> & { onDitto: boolean };
+  recruitingStatus: RecruitingStatusInfo;
+  canEdit: boolean;
+  canArchive: boolean;
   referralSource: boolean;
   isSelf: boolean;
-  /** Sponsor (business) or owner (customer), when visible. */
+  /** True when this contact belongs directly to the signed-in user. */
+  isMine?: boolean;
   upline?: CrmPerson;
   contact: ContactState;
   showRate: { attended: number; eligible: number; pct: number };
-  /** Earliest follow-up date on an upcoming event roster. */
   followUp?: string;
   followUpOverdue: boolean;
   alert: ApprenticeAlert;
-  /** Days until the apprentice anniversary (negative when past). */
   anniversaryDays?: number;
   anniversaryDate?: string;
   missing: string[];
@@ -137,20 +190,81 @@ function contactState(date: string | undefined, limit: number): ContactState {
   return { date, days, tone: days > limit * 2 ? "bad" : "warn", overdue: true, limit };
 }
 
-/** Every visible person with the derived fields the list needs. */
-export function usePeopleRows(): PersonRow[] {
-  const people = useVisiblePeople();
+export function prospectContactState(date: string | undefined, ci: ProspectCheckIn): ContactState {
+  const days = daysSince(date);
+  const limit = ci.intervalDays;
+  if (!ci.due) return { date, days, tone: "good", overdue: false, limit };
+  const tone = days === null || days > limit * 2 ? "bad" : "warn";
+  return { date, days, tone, overdue: true, limit };
+}
+
+/** Format USD currency cleanly without NaN or decimal clutter on whole dollars. */
+export function fmtUsd(amount: number): string {
+  const safe = Number.isFinite(amount) && amount >= 0 ? amount : 0;
+  const rounded = Math.round(safe * 100) / 100;
+  const whole = Math.abs(rounded - Math.round(rounded)) < 0.005;
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+    minimumFractionDigits: whole ? 0 : 2,
+    maximumFractionDigits: 2,
+  }).format(rounded);
+}
+
+/** Every visible team member and contact (active + archived) with unified row fields. */
+export function usePeopleRows(): {
+  rows: PersonRow[];
+  recruitingColumnOptions: { value: string; label: string }[];
+  customerStatusOptions: { value: CustomerStatusFilter; label: string }[];
+} {
   const user = useCurrentUser();
+  const teamMembers = useVisibleTeamMembers();
+  const activeContacts = useVisibleContacts();
+  const archivedContacts = useArchivedContacts();
   const attendances = useVisibleAttendances();
   const events = useEvents();
   const lastContact = useLastContactMap();
   const settings = useContactSettings();
+  const checkIns = useCheckInSettings().months;
+  const cards = usePipelineCards();
   const sales = useSales();
+  const metricsMap = useContactMetricsMap();
+  const privacyMap = useUplinePrivacyMap();
   const kindOf = usePersonKinds();
+  const customerNames = useStageNames("customer");
+  const recruitingNames = useStageNames("recruiting");
+  const customerColumns = useCustomerColumns(user.personId);
+  const recruitingColumns = usePipelineColumns(user.personId);
+  const currentMonth = localDate().slice(0, 7);
+  const customerBoard = useCustomerBoard("team", currentMonth);
+  const recruitingBoard = useRecruitingBoard("team", currentMonth);
 
   return useMemo(() => {
     const today = localDate();
-    const byId = new Map(people.map((p) => [p.id, p]));
+    const viewer = { personId: user.personId, role: user.role };
+    const allPeople = [...teamMembers, ...activeContacts, ...archivedContacts];
+    const byId = new Map(allPeople.map((p) => [p.id, p]));
+    const cardOf = new Map(cards.map((c) => [c.personId, c] as const));
+
+    const custCardMap = new Map<string, BoardCard>();
+    if (customerBoard) {
+      for (const band of customerBoard.bands) {
+        for (const col of band.columns) {
+          for (const card of col.cards) custCardMap.set(card.personId, card);
+        }
+      }
+    }
+    const recCardMap = new Map<string, BoardCard>();
+    if (recruitingBoard) {
+      for (const band of recruitingBoard.bands) {
+        for (const col of band.columns) {
+          for (const card of col.cards) recCardMap.set(card.personId, card);
+        }
+      }
+    }
+    const custColLabel = new Map(customerColumns.map((c) => [c.id, c.label]));
+    const recColLabel = new Map(recruitingColumns.map((c) => [c.id, c.label]));
+
     const upcoming = new Set(events.filter((e) => (e.endDate ?? e.date) >= today).map((e) => e.id));
     const followUps = new Map<string, string>();
     for (const a of attendances) {
@@ -159,11 +273,19 @@ export function usePeopleRows(): PersonRow[] {
       if (!prev || a.followUpDate < prev) followUps.set(a.personId, a.followUpDate);
     }
 
-    return people.map((p): PersonRow => {
+    const rows = allPeople.map((p): PersonRow => {
+      const contactPerson = isContact(p);
       const isCustomer = p.bizClass === "customer";
       const isSelf = p.id === user.personId;
       const limit = isCustomer ? settings.customerDays : settings.teamDays;
-      const contact = contactState(lastContact.get(p.id), limit);
+      const rawCard = cardOf.get(p.id);
+      const contact =
+        p.bizClass === "prospect"
+          ? prospectContactState(
+              lastContact.get(p.id),
+              prospectCheckIn(p, lastContact.get(p.id), rawCard, checkIns, today),
+            )
+          : contactState(lastContact.get(p.id), limit);
       const alert = apprenticeAlertLevel(p);
       const anniversaryDate = p.bizClass === "apprentice" ? anniversaryOf(p) : undefined;
       const anniversaryDays = anniversaryDate
@@ -172,8 +294,69 @@ export function usePeopleRows(): PersonRow[] {
       const missing = missingRequiredFields(p);
       const followUp = followUps.get(p.id);
       const followUpOverdue = !!followUp && followUp < today;
-      const uplineId = isCustomer ? p.ownerId : p.sponsorId;
+      const uplineId = contactPerson ? contactOwnerId(p) : p.sponsorId;
       const kind = kindOf(p);
+      const spend = metricsMap.get(p.id) ?? EMPTY_CONTACT_SPEND;
+
+      // Customer status derivation
+      const cCard = custCardMap.get(p.id);
+      const onDitto = !!p.dittoSince || cCard?.column === "on_ditto";
+      let custKey: CustomerStatusFilter = "not_contacted";
+      let custLabel = "Not contacted yet";
+      if (isCustomer || cCard?.band === "customer") {
+        if (onDitto) {
+          custKey = "on_ditto";
+          custLabel = customerNames.name("on_ditto");
+        } else {
+          custKey = "first_sale";
+          custLabel = customerNames.name("first_sale");
+        }
+      } else if (cCard) {
+        if (cCard.band === "out") {
+          custKey = "out";
+          custLabel = custColLabel.get(cCard.column) ?? customerNames.band("out");
+        } else if (cCard.listed) {
+          custKey = "not_contacted";
+          custLabel = custColLabel.get(cCard.column) ?? "Not contacted yet";
+        } else {
+          custKey = "in_progress";
+          custLabel = custColLabel.get(cCard.column) ?? customerNames.band(cCard.band);
+        }
+      }
+
+      // Recruiting status derivation (privacy-checked)
+      let recStatus: RecruitingStatusInfo;
+      if (!contactPerson) {
+        recStatus = {
+          key: "registered",
+          label: bizClassLabel[effectiveBizClass(p)],
+          inPipeline: false,
+          isPrivate: false,
+        };
+      } else if (!canSeeRecruitingFor(viewer, p, privacyMap, allPeople)) {
+        recStatus = { key: "private", label: "Private", inPipeline: false, isPrivate: true };
+      } else {
+        const rCard = recCardMap.get(p.id);
+        if (rCard) {
+          const inPipeline = rCard.band !== "out";
+          const label = recColLabel.get(rCard.column) ?? recruitingNames.band(rCard.band);
+          recStatus = { key: rCard.column, label, inPipeline, isPrivate: false };
+        } else if (rawCard?.droppedAt) {
+          recStatus = {
+            key: "not_in_pipeline",
+            label: "Not now",
+            inPipeline: false,
+            isPrivate: false,
+          };
+        } else {
+          recStatus = {
+            key: "not_in_pipeline",
+            label: "Not in pipeline",
+            inPipeline: false,
+            isPrivate: false,
+          };
+        }
+      }
 
       const attention = new Set<Exclude<AttentionFilter, "any">>();
       if (!isSelf && contact.overdue) attention.add("contact");
@@ -183,10 +366,21 @@ export function usePeopleRows(): PersonRow[] {
 
       return {
         person: p,
+        segment: isTeamMember(p) ? "team" : "contacts",
+        archived: isArchived(p),
         stage: effectiveBizClass(p),
         type: kind.type,
+        listTier: p.listTier ?? null,
+        rating: p.rating ?? rawCard?.rating ?? null,
+        spend,
+        customerStatus: { key: custKey, label: custLabel, onDitto },
+        recruitingStatus: recStatus,
+        canEdit: contactPerson ? canEditContactFor(viewer, p, privacyMap, allPeople) : !isSelf,
+        canArchive:
+          contactPerson && !isSelf && canArchiveContactFor(viewer, p, privacyMap, allPeople),
         referralSource: kind.referralSource,
         isSelf,
+        isMine: contactPerson && uplineId === user.personId,
         upline: uplineId ? byId.get(uplineId) : undefined,
         contact,
         showRate: getPersonShowRate(p.id, attendances, events),
@@ -196,14 +390,55 @@ export function usePeopleRows(): PersonRow[] {
         anniversaryDays,
         anniversaryDate,
         missing,
-        lastSale: isCustomer ? lastSale(sales, p.id) : undefined,
+        lastSale: contactPerson ? lastSale(sales, p.id) : undefined,
         attention,
       };
     });
-  }, [people, user.personId, attendances, events, lastContact, settings, sales, kindOf]);
+
+    const customerStatusOptions: { value: CustomerStatusFilter; label: string }[] = [
+      { value: "customers", label: "Customers" },
+      { value: "active_customer", label: "Active customer" },
+      { value: "first_sale", label: customerNames.name("first_sale") },
+      { value: "on_ditto", label: customerNames.name("on_ditto") },
+      { value: "in_progress", label: "In progress" },
+      { value: "not_contacted", label: "Not contacted yet" },
+      { value: "out", label: "Not now" },
+    ];
+
+    const recruitingColumnOptions: { value: string; label: string }[] = [
+      { value: "in_pipeline", label: "In pipeline" },
+      ...recruitingColumns
+        .filter((c) => c.band !== "registered")
+        .map((c) => ({ value: c.id, label: c.label })),
+      { value: "not_in_pipeline", label: "Not in pipeline" },
+    ];
+
+    return { rows, customerStatusOptions, recruitingColumnOptions };
+  }, [
+    teamMembers,
+    activeContacts,
+    archivedContacts,
+    user.personId,
+    user.role,
+    attendances,
+    events,
+    lastContact,
+    settings,
+    checkIns,
+    cards,
+    sales,
+    metricsMap,
+    privacyMap,
+    kindOf,
+    customerNames,
+    recruitingNames,
+    customerColumns,
+    recruitingColumns,
+    customerBoard,
+    recruitingBoard,
+  ]);
 }
 
-/** The stages the People list filters by, in chip order (customers have their own segment). */
 export const STAGE_KEYS: readonly StageKey[] = [
   "contact",
   "prospect",
@@ -211,89 +446,177 @@ export const STAGE_KEYS: readonly StageKey[] = [
   "apprentice",
   "ibo",
 ];
+export const TEAM_STAGE_KEYS: readonly TeamStageKey[] = ["apprentice", "ibo"];
+export const TIER_KEYS: readonly TierFilter[] = ["A", "B", "C"];
+export const RATING_KEYS: readonly RatingFilter[] = ["hot", "warm", "cold"];
+export const CUSTOMER_STATUS_KEYS: readonly CustomerStatusFilter[] = [
+  "customers",
+  "active_customer",
+  "first_sale",
+  "on_ditto",
+  "in_progress",
+  "not_contacted",
+  "out",
+];
 export const CLASS_KEYS: readonly ClassKey[] = ["prospect", "apprentice", "ibo"];
 
-/** The stage a business row is filtered, counted and sorted by (its type when it has one). */
 export const stageKeyOf = (r: PersonRow): StageKey | "customer" =>
   r.type ?? (r.stage === "prospect" ? "contact" : r.stage);
 
-/** The stage word a row shows: the type for a prospect-class person, else the stage. */
 export const stageWordOf = (r: PersonRow): string =>
   r.type ? PERSON_TYPE_LABEL[r.type] : bizClassLabel[r.stage];
 
-/** Tags to show or export: the stored ones, plus "Referral source" when it is derived. */
+const storedTagsOf = (r: PersonRow): string[] =>
+  visibleTags(r.person, r.isSelf ? r.person.id : undefined);
+
 export function tagsOf(r: PersonRow): string[] {
-  const own = r.person.tags ?? [];
+  const own = storedTagsOf(r);
   const has = own.some((t) => t.trim().toLowerCase() === REFERRAL_SOURCE_TAG.toLowerCase());
-  return r.referralSource && !has ? [...own, REFERRAL_SOURCE_TAG] : own;
+  return r.referralSource && !r.isSelf && !has ? [...own, REFERRAL_SOURCE_TAG] : own;
 }
+
 export type AttentionReason = Exclude<AttentionFilter, "any">;
 export const ATTENTION_KEYS: readonly AttentionFilter[] = ATTENTION_OPTIONS.map((o) => o.value);
 const SORT_KEYS = new Set<string>(
-  [...SORT_OPTIONS.business, ...SORT_OPTIONS.customers].map((o) => o.value),
+  [...SORT_OPTIONS.contacts, ...SORT_OPTIONS.team].map((o) => o.value),
 );
 
 export interface Filters {
   q: string;
-  /** Stages shown together (business only); empty = everyone. */
+  scope: ContactsScope;
   stages: StageKey[];
-  /** Needs attention: empty = off, ["any"] = any reason, else any of these reasons. */
+  tiers: TierFilter[];
+  ratings: RatingFilter[];
+  customerStatus: CustomerStatusFilter | null;
+  recruitingStatus: RecruitingStatusFilter | null;
+  minLtv: number | null;
+  minMonthly: number | null;
+  archived: boolean;
   attention: AttentionFilter[];
-  /** Locations shown together; empty = all. */
   locations: string[];
   sort: SortKey;
 }
 
 export const DEFAULT_FILTERS: Filters = {
   q: "",
+  scope: "team",
   stages: [],
+  tiers: [],
+  ratings: [],
+  customerStatus: null,
+  recruitingStatus: null,
+  minLtv: null,
+  minMonthly: null,
+  archived: false,
   attention: [],
   locations: [],
   sort: "name",
 };
 
 // ---------------------------------------------------------------------------
-// URL search params (`/people?seg=customers&stage=apprentice,ibo&attn=contact`)
+// URL search params (`/people?seg=team&tier=A&rating=hot&archived=1`)
 // ---------------------------------------------------------------------------
 
 export interface PeopleSearch {
-  seg?: "customers";
+  seg?: Segment | "customers";
+  scope?: ContactsScope;
   q?: string;
-  /** Comma-separated stages. */
+  tier?: string;
+  rating?: string;
+  cust?: CustomerStatusFilter;
+  rec?: string;
+  ltv?: string;
+  monthly?: string;
   stage?: string;
-  /** Comma-separated attention reasons ("any" for any reason). */
   attn?: string;
-  /** Locations (they may contain commas, so a list). */
   loc?: string[];
+  archived?: "1";
   sort?: SortKey;
 }
 
-/** validateSearch for /people: drops anything unknown. */
+function parseMinLtv(raw: unknown): string | undefined {
+  if (raw === "paying") return "paying";
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return String(raw);
+  if (typeof raw === "string") {
+    const t = raw.trim();
+    if (t === "paying") return "paying";
+    if (/^\d+(?:\.\d+)?$/.test(t)) {
+      const n = Number(t);
+      if (Number.isFinite(n) && n >= 0) return String(n);
+    }
+  }
+  return undefined;
+}
+
 export function validatePeopleSearch(s: Record<string, unknown>): PeopleSearch {
   const loc = (Array.isArray(s.loc) ? s.loc : typeof s.loc === "string" ? [s.loc] : []).filter(
     (v): v is string => typeof v === "string" && v.trim() !== "",
   );
+  const seg =
+    s.seg === "team"
+      ? "team"
+      : s.seg === "contacts" || s.seg === "customers"
+        ? "contacts"
+        : undefined;
+  const scope = s.scope === "mine" ? "mine" : undefined;
+  const cust =
+    typeof s.cust === "string" && (CUSTOMER_STATUS_KEYS as readonly string[]).includes(s.cust)
+      ? (s.cust as CustomerStatusFilter)
+      : undefined;
+  const rec =
+    typeof s.rec === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(s.rec.trim())
+      ? s.rec.trim()
+      : undefined;
+  const ltv = parseMinLtv(s.ltv) ?? parseMinLtv(s.minLtv);
+  const monthly = parseMinLtv(s.monthly) ?? parseMinLtv(s.minMonthly);
+
   return {
-    seg: s.seg === "customers" ? "customers" : undefined,
-    q: typeof s.q === "string" && s.q !== "" ? s.q : undefined,
+    seg,
+    scope,
+    q: typeof s.q === "string" && s.q.trim() !== "" ? s.q : undefined,
+    tier: listParam(parseListParam(s.tier, TIER_KEYS)),
+    rating: listParam(parseListParam(s.rating, RATING_KEYS)),
+    cust,
+    rec,
+    ltv,
+    monthly,
     stage: listParam(parseListParam(s.stage, STAGE_KEYS)),
     attn: listParam(parseListParam(s.attn, ATTENTION_KEYS)),
     loc: loc.length ? [...new Set(loc)] : undefined,
+    archived: s.archived === "1" || s.archived === "true" || s.archived === true ? "1" : undefined,
     sort: typeof s.sort === "string" && SORT_KEYS.has(s.sort) ? (s.sort as SortKey) : undefined,
   };
 }
 
-/** The segment and filters a search describes. */
+function spendThresholdFromParam(v: string | undefined): number | null {
+  if (v === "paying") return 0.01;
+  if (v) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n >= 0) return n;
+  }
+  return null;
+}
+
 export function filtersFromSearch(s: PeopleSearch): { segment: Segment; filters: Filters } {
-  const segment: Segment = s.seg === "customers" ? "customers" : "business";
+  const segment: Segment = s.seg === "team" ? "team" : "contacts";
   const attention = parseListParam(s.attn, ATTENTION_KEYS) ?? [];
   const sort = s.sort && SORT_OPTIONS[segment].some((o) => o.value === s.sort) ? s.sort : "name";
+  const minLtv = spendThresholdFromParam(s.ltv);
+  const minMonthly = spendThresholdFromParam(s.monthly);
+
   return {
     segment,
     filters: {
       q: s.q ?? "",
-      stages: segment === "business" ? (parseListParam(s.stage, STAGE_KEYS) ?? []) : [],
-      // "Any reason" covers every reason, so it never sits next to one.
+      scope: segment === "contacts" && s.scope === "mine" ? "mine" : "team",
+      stages: segment === "team" ? (parseListParam(s.stage, STAGE_KEYS) ?? []) : [],
+      tiers: segment === "contacts" ? (parseListParam(s.tier, TIER_KEYS) ?? []) : [],
+      ratings: segment === "contacts" ? (parseListParam(s.rating, RATING_KEYS) ?? []) : [],
+      customerStatus: segment === "contacts" ? (s.cust ?? null) : null,
+      recruitingStatus: segment === "contacts" ? (s.rec ?? null) : null,
+      minLtv: segment === "contacts" ? minLtv : null,
+      minMonthly: segment === "contacts" ? minMonthly : null,
+      archived: segment === "contacts" && s.archived === "1",
       attention: attention.includes("any") ? ["any"] : attention,
       locations: s.loc ?? [],
       sort,
@@ -301,14 +624,29 @@ export function filtersFromSearch(s: PeopleSearch): { segment: Segment; filters:
   };
 }
 
-/** The search for a segment and filters (defaults left out, so a plain /people stays plain). */
 export function searchFromFilters(segment: Segment, f: Filters): PeopleSearch {
+  const ltv =
+    f.minLtv === null ? undefined : f.minLtv > 0 && f.minLtv < 1 ? "paying" : String(f.minLtv);
+  const monthly =
+    f.minMonthly === null
+      ? undefined
+      : f.minMonthly > 0 && f.minMonthly < 1
+        ? "paying"
+        : String(f.minMonthly);
   return {
-    seg: segment === "customers" ? "customers" : undefined,
+    seg: segment === "team" ? "team" : undefined,
+    scope: segment === "contacts" && f.scope === "mine" ? "mine" : undefined,
     q: f.q || undefined,
-    stage: segment === "business" ? listParam(f.stages) : undefined,
+    tier: segment === "contacts" ? listParam(f.tiers) : undefined,
+    rating: segment === "contacts" ? listParam(f.ratings) : undefined,
+    cust: segment === "contacts" ? (f.customerStatus ?? undefined) : undefined,
+    rec: segment === "contacts" ? (f.recruitingStatus ?? undefined) : undefined,
+    ltv: segment === "contacts" ? ltv : undefined,
+    monthly: segment === "contacts" ? monthly : undefined,
+    stage: segment === "team" ? listParam(f.stages) : undefined,
     attn: listParam(f.attention),
     loc: f.locations.length ? f.locations : undefined,
+    archived: segment === "contacts" && f.archived ? "1" : undefined,
     sort: f.sort === DEFAULT_FILTERS.sort ? undefined : f.sort,
   };
 }
@@ -317,22 +655,19 @@ export function searchFromFilters(segment: Segment, f: Filters): PeopleSearch {
 // Filtering
 // ---------------------------------------------------------------------------
 
-export function inSegment(r: PersonRow, segment: Segment): boolean {
-  return segment === "customers"
-    ? r.person.bizClass === "customer"
-    : r.person.bizClass !== "customer";
+export function inSegment(r: PersonRow, segment: Segment, showArchived = false): boolean {
+  if (segment === "team") return r.segment === "team" && !r.archived;
+  return r.segment === "contacts" && r.archived === showArchived;
 }
 
-/** The search box finds a name, contact detail or location, and any tag (the derived one too). */
 function matchesQuery(r: PersonRow, needle: string): boolean {
   if (!needle) return true;
   const p = r.person;
-  return [p.name, p.email, p.phone, p.iboNumber, p.ltdNumber, p.location, ...tagsOf(r)]
+  return [p.name, p.email, p.phone, p.iboNumber, p.ltdNumber, p.location, p.howKnown, ...tagsOf(r)]
     .filter(Boolean)
     .some((v) => v!.toLowerCase().includes(needle));
 }
 
-/** One attention option, or a list of them (any may match); null or [] = off. */
 export function matchesAttention(
   r: PersonRow,
   a: AttentionFilter | readonly AttentionFilter[] | null,
@@ -342,36 +677,74 @@ export function matchesAttention(
   return list.some((x) => (x === "any" ? r.attention.size > 0 : r.attention.has(x)));
 }
 
-/** Business rows whose stage is one of `stages` (empty = all). */
 export function matchesStages(r: PersonRow, stages: readonly StageKey[]): boolean {
   if (!stages.length) return true;
   const k = stageKeyOf(r);
   return k !== "customer" && stages.includes(k);
 }
 
-/** Rows for a segment that match everything except the stage filter (for chip counts). */
+export function matchesCustomerStatus(r: PersonRow, cust: CustomerStatusFilter | null): boolean {
+  if (!cust) return true;
+  if (cust === "customers") {
+    return (
+      r.customerStatus.key === "in_progress" ||
+      r.customerStatus.key === "first_sale" ||
+      r.customerStatus.key === "on_ditto" ||
+      r.spend.hasSales ||
+      r.spend.saleCount > 0 ||
+      r.spend.ltv > 0 ||
+      r.stage === "customer" ||
+      Boolean(r.person.dittoSince)
+    );
+  }
+  if (cust === "active_customer") {
+    return (
+      r.customerStatus.key === "first_sale" ||
+      r.customerStatus.key === "on_ditto" ||
+      r.stage === "customer"
+    );
+  }
+  return r.customerStatus.key === cust;
+}
+
+export function matchesRecruitingStatus(r: PersonRow, rec: RecruitingStatusFilter | null): boolean {
+  if (!rec) return true;
+  if (rec === "in_pipeline") return r.recruitingStatus.inPipeline;
+  if (rec === "not_in_pipeline") {
+    return !r.recruitingStatus.inPipeline && !r.recruitingStatus.isPrivate;
+  }
+  return r.recruitingStatus.key === rec;
+}
+
 export function baseFilter(rows: PersonRow[], segment: Segment, f: Filters): PersonRow[] {
   const needle = f.q.trim().toLowerCase();
   const locations = new Set(f.locations);
-  return rows.filter(
-    (r) =>
-      inSegment(r, segment) &&
-      matchesQuery(r, needle) &&
-      matchesAttention(r, f.attention) &&
-      (!locations.size || locations.has(r.person.location ?? "")),
-  );
+  return rows.filter((r) => {
+    if (!inSegment(r, segment, segment === "contacts" && f.archived)) return false;
+    if (!matchesQuery(r, needle)) return false;
+    if (!matchesAttention(r, f.attention)) return false;
+    if (locations.size && !locations.has(r.person.location ?? "")) return false;
+    if (segment === "contacts") {
+      if (f.scope === "mine" && !r.isMine) return false;
+      if (f.tiers.length && (!r.listTier || !f.tiers.includes(r.listTier))) return false;
+      if (f.ratings.length && (!r.rating || !f.ratings.includes(r.rating))) return false;
+      if (!matchesCustomerStatus(r, f.customerStatus)) return false;
+      if (!matchesRecruitingStatus(r, f.recruitingStatus)) return false;
+      if (f.minLtv !== null && r.spend.ltv < f.minLtv) return false;
+      if (f.minMonthly !== null && r.spend.monthlyAvgSpend < f.minMonthly) return false;
+    }
+    return true;
+  });
 }
 
-/** The rows the list shows: every filter applied, sorted. */
 export function filterRows(rows: PersonRow[], segment: Segment, f: Filters): PersonRow[] {
   const base = baseFilter(rows, segment, f);
   return sortRows(
-    segment === "business" ? base.filter((r) => matchesStages(r, f.stages)) : base,
+    segment === "team" ? base.filter((r) => matchesStages(r, f.stages)) : base,
     f.sort,
   );
 }
 
-/** Chip counts per stage, from rows that match every other filter. */
 export function stageCounts(base: PersonRow[]): Record<StageFilter, number> {
   const c: Record<StageFilter, number> = {
     all: base.length,
@@ -388,14 +761,13 @@ export function stageCounts(base: PersonRow[]): Record<StageFilter, number> {
   return c;
 }
 
-/** Counts per attention option, from rows that match every other filter (stages included). */
 export function attentionCounts(
   rows: PersonRow[],
   segment: Segment,
   f: Filters,
 ): Record<AttentionFilter, number> {
   const pool = baseFilter(rows, segment, { ...f, attention: [] }).filter(
-    (r) => segment === "customers" || matchesStages(r, f.stages),
+    (r) => segment === "contacts" || matchesStages(r, f.stages),
   );
   const c = {} as Record<AttentionFilter, number>;
   for (const o of ATTENTION_OPTIONS)
@@ -403,10 +775,6 @@ export function attentionCounts(
   return c;
 }
 
-/**
- * Pick an attention option: "any" replaces the reasons (or turns it off), a
- * reason replaces "any" and toggles among the other reasons.
- */
 export function toggleAttention(
   list: readonly AttentionFilter[],
   v: AttentionFilter,
@@ -421,7 +789,13 @@ export function toggleAttention(
 
 export function activeFilterCount(f: Filters, segment: Segment): number {
   return (
-    Number(segment === "business" && f.stages.length > 0) +
+    Number(segment === "team" && f.stages.length > 0) +
+    Number(segment === "contacts" && f.tiers.length > 0) +
+    Number(segment === "contacts" && f.ratings.length > 0) +
+    Number(segment === "contacts" && f.customerStatus !== null) +
+    Number(segment === "contacts" && f.recruitingStatus !== null) +
+    Number(segment === "contacts" && f.minLtv !== null) +
+    Number(segment === "contacts" && f.minMonthly !== null) +
     Number(f.attention.length > 0) +
     Number(f.locations.length > 0) +
     Number(f.sort !== DEFAULT_FILTERS.sort)
@@ -429,10 +803,9 @@ export function activeFilterCount(f: Filters, segment: Segment): number {
 }
 
 // ---------------------------------------------------------------------------
-// Selection
+// Selection & Bulk Actions
 // ---------------------------------------------------------------------------
 
-/** Rows that can be selected (never yourself). */
 export function selectableRows(rows: PersonRow[]): PersonRow[] {
   return rows.filter((r) => !r.isSelf);
 }
@@ -444,7 +817,6 @@ export function toggleSelected(selected: ReadonlySet<string>, id: string): Set<s
   return next;
 }
 
-/** "all" when every selectable shown row is selected, "some", or "none". */
 export function shownSelection(
   selected: ReadonlySet<string>,
   shown: PersonRow[],
@@ -454,10 +826,6 @@ export function shownSelection(
   return n === 0 ? "none" : n === sel.length ? "all" : "some";
 }
 
-/**
- * "Select all shown": selects every selectable row on screen, or, when they
- * all already are, clears them. Only what's shown is touched.
- */
 export function toggleAllShown(selected: ReadonlySet<string>, shown: PersonRow[]): Set<string> {
   const ids = selectableRows(shown).map((r) => r.person.id);
   const next = new Set(selected);
@@ -466,19 +834,12 @@ export function toggleAllShown(selected: ReadonlySet<string>, shown: PersonRow[]
   return next;
 }
 
-/** The selected rows that are still shown, in list order. */
 export function selectedShown(selected: ReadonlySet<string>, shown: PersonRow[]): PersonRow[] {
   return shown.filter((r) => !r.isSelf && selected.has(r.person.id));
 }
 
-// ---------------------------------------------------------------------------
-// Bulk actions: who each one applies to
-// ---------------------------------------------------------------------------
-
 export interface Plan {
-  /** Rows the action changes. */
   apply: PersonRow[];
-  /** Rows left alone, with a short reason ("already an IBO"). */
   skipped: { row: PersonRow; reason: string }[];
 }
 
@@ -492,20 +853,15 @@ function plan(rows: PersonRow[], why: (r: PersonRow) => string | null): Plan {
   return out;
 }
 
-/** Ids of people someone sits under (they sponsor someone or own a customer). */
 export function leadsSomeone(people: CrmPerson[]): Set<string> {
   const out = new Set<string>();
   for (const p of people) {
-    const up = p.bizClass === "customer" ? p.ownerId : p.sponsorId;
+    const up = isContact(p) ? p.ownerId : p.sponsorId;
     if (up) out.add(up);
   }
   return out;
 }
 
-/**
- * Change stage: business people only. Skips anyone already at that stage,
- * and won't make a prospect of someone who sponsors people or has customers.
- */
 export function stageChangePlan(rows: PersonRow[], to: ClassKey, people: CrmPerson[]): Plan {
   const leads = leadsSomeone(people);
   return plan(rows, (r) => {
@@ -516,7 +872,6 @@ export function stageChangePlan(rows: PersonRow[], to: ClassKey, people: CrmPers
   });
 }
 
-/** What a stage change writes (a new apprentice starts their business today unless a date is set). */
 export function stagePatch(p: CrmPerson, to: ClassKey, today: string): Partial<CrmPerson> {
   return {
     bizClass: to,
@@ -525,11 +880,6 @@ export function stagePatch(p: CrmPerson, to: ClassKey, today: string): Partial<C
   };
 }
 
-/**
- * Who the selected people can move under: apprentices and IBOs, never one of
- * the selected people or anyone in their downline (nobody can be sponsored
- * by their own downline).
- */
 export function sponsorChoices(people: CrmPerson[], selectedIds: Iterable<string>): CrmPerson[] {
   const blocked = new Set<string>();
   for (const id of selectedIds) downlineIds(people, id).forEach((d) => blocked.add(d));
@@ -538,7 +888,6 @@ export function sponsorChoices(people: CrmPerson[], selectedIds: Iterable<string
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Change sponsor: business people only, not those already under them, never into their own downline. */
 export function sponsorChangePlan(rows: PersonRow[], sponsorId: string, people: CrmPerson[]): Plan {
   return plan(rows, (r) => {
     if (r.person.bizClass === "customer") return "a customer";
@@ -548,34 +897,27 @@ export function sponsorChangePlan(rows: PersonRow[], sponsorId: string, people: 
   });
 }
 
-/** Tidy a typed tag: trimmed, inner spaces collapsed, at most 40 characters. */
 export function cleanTag(raw: string): string {
   return raw.trim().replace(/\s+/g, " ").slice(0, 40).trim();
 }
 
-/** Add a tag: skips people who already have it (any capitalisation). */
 export function tagPlan(rows: PersonRow[], tag: string): Plan {
   const t = cleanTag(tag).toLowerCase();
   return plan(rows, (r) =>
-    (r.person.tags ?? []).some((x) => x.toLowerCase() === t) ? "already tagged" : null,
+    storedTagsOf(r).some((x) => x.toLowerCase() === t) ? "already tagged" : null,
   );
 }
 
-/**
- * What the bulk tag field suggests: "Referral source" first (it is always on
- * offer), then the tags in use, most used first.
- */
-export function tagSuggestions(people: CrmPerson[], limit = 8): string[] {
+export function tagSuggestions(people: CrmPerson[], viewerId: string, limit = 8): string[] {
   const key = REFERRAL_SOURCE_TAG.toLowerCase();
-  const rest = tagsInUse(people).filter((t) => t.trim().toLowerCase() !== key);
+  const rest = tagsInUse(people, viewerId).filter((t) => t.trim().toLowerCase() !== key);
   return [REFERRAL_SOURCE_TAG, ...rest].slice(0, limit);
 }
 
-/** Every tag in use, most used first (capitalisation folded: the first spelling seen wins). */
-export function tagsInUse(people: CrmPerson[]): string[] {
+export function tagsInUse(people: CrmPerson[], viewerId: string): string[] {
   const n = new Map<string, { tag: string; count: number }>();
   for (const p of people)
-    for (const t of p.tags ?? []) {
+    for (const t of visibleTags(p, viewerId)) {
       const k = t.toLowerCase();
       const hit = n.get(k);
       if (hit) hit.count++;
@@ -586,7 +928,6 @@ export function tagsInUse(people: CrmPerson[]): string[] {
     .map((x) => x.tag);
 }
 
-/** Ids up the viewer's own sponsor line (a deputy sees their leader). */
 export function uplineIdsOf(people: CrmPerson[], viewerId: string): Set<string> {
   const byId = new Map(people.map((p) => [p.id, p]));
   const out = new Set<string>();
@@ -598,19 +939,16 @@ export function uplineIdsOf(people: CrmPerson[], viewerId: string): Set<string> 
   return out;
 }
 
-/** Delete: never yourself or anyone above you (a deputy can't remove their leader). */
 export function deletePlan(rows: PersonRow[], uplineIds: ReadonlySet<string>): Plan {
   return plan(rows, (r) => (uplineIds.has(r.person.id) ? "above you" : null));
 }
 
-/** "Changed for 4 people · 2 skipped (already an IBO)". */
 export function skippedNote(p: Plan): string | undefined {
   if (!p.skipped.length) return undefined;
   const reasons = [...new Set(p.skipped.map((s) => s.reason))];
   return `${p.skipped.length} skipped (${reasons.join(", ")})`;
 }
 
-/** Seniority first, as before; Prospect, Contact and Filtered sit together, in that order. */
 const STAGE_ORDER: Record<StageKey | "customer", number> = {
   ibo: 0,
   apprentice: 1,
@@ -620,22 +958,31 @@ const STAGE_ORDER: Record<StageKey | "customer", number> = {
   customer: 5,
 };
 
+const TIER_ORDER: Record<ListTier, number> = { A: 0, B: 1, C: 2 };
+const RATING_ORDER: Record<ContactRating, number> = { hot: 0, warm: 1, cold: 2 };
+
 export function sortRows(rows: PersonRow[], sort: SortKey): PersonRow[] {
   const byName = (a: PersonRow, b: PersonRow) => a.person.name.localeCompare(b.person.name);
   const cmp: Record<SortKey, (a: PersonRow, b: PersonRow) => number> = {
     name: byName,
-    // Never contacted first, then the longest gap. You (self) go last.
     lastContact: (a, b) =>
       Number(a.isSelf) - Number(b.isSelf) ||
       (b.contact.days ?? Infinity) - (a.contact.days ?? Infinity) ||
       byName(a, b),
+    tier: (a, b) =>
+      (a.listTier ? TIER_ORDER[a.listTier] : 3) - (b.listTier ? TIER_ORDER[b.listTier] : 3) ||
+      byName(a, b),
+    rating: (a, b) =>
+      (a.rating ? RATING_ORDER[a.rating] : 3) - (b.rating ? RATING_ORDER[b.rating] : 3) ||
+      byName(a, b),
+    ltv: (a, b) => b.spend.ltv - a.spend.ltv || byName(a, b),
+    monthlyAvg: (a, b) => b.spend.monthlyAvgSpend - a.spend.monthlyAvgSpend || byName(a, b),
     stage: (a, b) => STAGE_ORDER[stageKeyOf(a)] - STAGE_ORDER[stageKeyOf(b)] || byName(a, b),
     showRate: (a, b) =>
       Number(b.showRate.eligible > 0) - Number(a.showRate.eligible > 0) ||
       b.showRate.pct - a.showRate.pct ||
       byName(a, b),
     followUp: (a, b) => (a.followUp ?? "9999").localeCompare(b.followUp ?? "9999") || byName(a, b),
-    volume: (a, b) => (b.person.monthlyVolume ?? 0) - (a.person.monthlyVolume ?? 0) || byName(a, b),
     lastPurchase: (a, b) =>
       (b.lastSale?.date ?? "").localeCompare(a.lastSale?.date ?? "") || byName(a, b),
     updated: (a, b) =>
@@ -644,7 +991,6 @@ export function sortRows(rows: PersonRow[], sort: SortKey): PersonRow[] {
   return [...rows].sort(cmp[sort] ?? byName);
 }
 
-/** "Today", "Yesterday", "5 days ago", "Never". */
 export function contactLabel(days: number | null): string {
   if (days === null) return "Never";
   if (days <= 0) return "Today";

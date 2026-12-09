@@ -8,7 +8,15 @@
  * security then decides, exactly as it does for the app. The connector role itself can do nothing
  * else (see the migration).
  */
-import { DbError, type AgentDb, type Access, type Connection, type Redeemed } from "./db.ts";
+import {
+  DbError,
+  type AgentDb,
+  type Access,
+  type Connection,
+  type OAuthClient,
+  type OAuthIssued,
+  type Redeemed,
+} from "./db.ts";
 
 type Rows = Record<string, unknown>[];
 export interface QueryRunner {
@@ -19,6 +27,9 @@ export interface SqlClient extends QueryRunner {
 }
 
 const text = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
+const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : text(v));
+const parseAccess = (v: unknown): Access =>
+  v === "delete" ? "delete" : v === "write" ? "write" : "read";
 
 function wrap(e: unknown): DbError {
   if (e instanceof DbError) return e;
@@ -47,7 +58,7 @@ export function createPostgresDb(sql: SqlClient): AgentDb {
         workspaceId: text(r.workspace_id),
         workspaceName: text(r.workspace_name),
         label: text(r.label),
-        access: r.access === "write" ? "write" : "read",
+        access: parseAccess(r.access),
       };
     },
 
@@ -59,10 +70,10 @@ export function createPostgresDb(sql: SqlClient): AgentDb {
       if (!r) return null;
       return {
         connectionId: text(r.connection_id),
-        access: (r.access === "write" ? "write" : "read") as Access,
+        access: parseAccess(r.access),
         personName: r.person_name == null ? null : text(r.person_name),
         workspaceName: r.workspace_name == null ? null : text(r.workspace_name),
-        createdAt: r.created_at instanceof Date ? r.created_at.toISOString() : text(r.created_at),
+        createdAt: iso(r.created_at),
       };
     },
 
@@ -75,6 +86,69 @@ export function createPostgresDb(sql: SqlClient): AgentDb {
 
     async pairFailed(ipHash) {
       await one("select agent_private.connector_pair_failed($1::text) as done", [ipHash]);
+    },
+
+    async registerOAuthClient(clientId, clientName, redirectUris, ipHash): Promise<OAuthClient> {
+      const r = await one(
+        "select * from agent_private.connector_oauth_register($1::text, $2::text, $3::text[], $4::text)",
+        [clientId, clientName, redirectUris, ipHash],
+      );
+      if (!r) throw new DbError("", "client registration returned no row");
+      return {
+        clientId: text(r.client_id),
+        clientName: text(r.client_name),
+        redirectUris: Array.isArray(r.redirect_uris) ? r.redirect_uris.map(text) : redirectUris,
+        createdAt: iso(r.created_at),
+      };
+    },
+
+    async redeemOAuthCode(input): Promise<OAuthIssued | null> {
+      const r = await one(
+        "select * from agent_private.connector_oauth_redeem($1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, $8::timestamptz)",
+        [
+          input.codeHash,
+          input.clientId,
+          input.redirectUri,
+          input.codeChallenge,
+          input.resource,
+          input.keyHash,
+          input.refreshHash,
+          input.expiresAt,
+        ],
+      );
+      if (!r) return null;
+      return {
+        connectionId: text(r.connection_id),
+        access: parseAccess(r.access),
+        expiresAt: iso(r.expires_at),
+      };
+    },
+
+    async refreshOAuthConnection(input): Promise<OAuthIssued | null> {
+      const r = await one(
+        "select * from agent_private.connector_oauth_refresh($1::text, $2::text, $3::text, $4::text, $5::timestamptz)",
+        [
+          input.refreshHash,
+          input.clientId,
+          input.newKeyHash,
+          input.newRefreshHash,
+          input.expiresAt,
+        ],
+      );
+      if (!r) return null;
+      return {
+        connectionId: text(r.connection_id),
+        access: parseAccess(r.access),
+        expiresAt: iso(r.expires_at),
+      };
+    },
+
+    async revokeOAuthToken(tokenHash, clientId): Promise<boolean> {
+      const r = await one(
+        "select agent_private.connector_oauth_revoke($1::text, $2::text) as revoked",
+        [tokenHash, clientId],
+      );
+      return r?.revoked === true;
     },
 
     async callTool(conn, query, params) {

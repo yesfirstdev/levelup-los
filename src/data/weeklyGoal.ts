@@ -76,8 +76,9 @@ export interface GoalInput {
   events: readonly CrmEvent[];
   /** Recruiting pipeline moves. */
   pipelineMoves: readonly MoveLike[];
-  /** Customer pipeline moves (the First sale move that made a customer). */
-  customerMoves: readonly Pick<CustomerMove, "createdCustomerId" | "movedAt">[];
+  /** Customer pipeline moves (First sale / On Ditto moves on unified contacts, or legacy createdCustomerId). */
+  customerMoves: readonly (Pick<CustomerMove, "createdCustomerId" | "movedAt"> &
+    Partial<Pick<CustomerMove, "entryId" | "band">>)[];
 }
 
 /** What a category needs unlocked before it's offered (an item already in a goal always shows). */
@@ -145,14 +146,16 @@ export function becameCustomerOn(
   return p.joinedDate || createdBy.get(p.id);
 }
 
-/** Customer id → day of the customer pipeline move that created them (earliest). */
+/** Contact id → earliest day they reached First sale / On Ditto on the customer pipeline. */
 function createdCustomerDays(moves: GoalInput["customerMoves"]): Map<string, string> {
   const out = new Map<string, string>();
   for (const m of moves) {
-    if (!m.createdCustomerId) continue;
+    const id =
+      m.createdCustomerId ?? (m.band === "first_sale" || m.band === "on_ditto" ? m.entryId : null);
+    if (!id) continue;
     const day = dayOf(m.movedAt);
-    const prev = out.get(m.createdCustomerId);
-    if (!prev || day < prev) out.set(m.createdCustomerId, day);
+    const prev = out.get(id);
+    if (!prev || day < prev) out.set(id, day);
   }
   return out;
 }
@@ -213,12 +216,20 @@ export const GOAL_CATEGORIES = {
     count: (input) => {
       const w = goalWeek(input.today);
       const created = createdCustomerDays(input.customerMoves);
-      return input.people.filter(
-        (p) =>
-          p.bizClass === "customer" &&
-          p.ownerId === input.personId &&
-          inWeek(becameCustomerOn(p, created), w),
-      ).length;
+      const ids = new Set<string>();
+      for (const p of input.people) {
+        const owner = p.ownerId ?? p.sponsorId;
+        if (owner !== input.personId) continue;
+        if (p.bizClass === "customer" && inWeek(becameCustomerOn(p, created), w)) {
+          ids.add(p.id);
+        } else if (
+          (p.bizClass === "contact" || p.bizClass === "prospect") &&
+          inWeek(created.get(p.id), w)
+        ) {
+          ids.add(p.id);
+        }
+      }
+      return ids.size;
     },
   },
   pv: {

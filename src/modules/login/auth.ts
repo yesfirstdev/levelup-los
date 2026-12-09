@@ -195,6 +195,38 @@ export function clearPendingInvite(): void {
 }
 
 // ---------------------------------------------------------------------------
+// Pending OAuth authorize (survives the round trip through a sign-in email link)
+// ---------------------------------------------------------------------------
+
+const PENDING_OAUTH_KEY = storageKey("pendingOAuth");
+
+export function rememberPendingOAuth(search: string): void {
+  try {
+    localStorage.setItem(PENDING_OAUTH_KEY, search);
+  } catch {
+    // ignore
+  }
+}
+
+export function takePendingOAuth(): string | null {
+  try {
+    const s = localStorage.getItem(PENDING_OAUTH_KEY);
+    localStorage.removeItem(PENDING_OAUTH_KEY);
+    return s;
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingOAuth(): void {
+  try {
+    localStorage.removeItem(PENDING_OAUTH_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Auth calls. Each returns an error message in plain language, or null.
 // ---------------------------------------------------------------------------
 
@@ -211,13 +243,13 @@ export function callbackUrl(params: Record<string, string | undefined> = {}): st
  */
 export async function sendSignInLink(
   email: string,
-  opts: { invite?: string; name?: string; createUser?: boolean } = {},
+  opts: { invite?: string; next?: string; name?: string; createUser?: boolean } = {},
 ): Promise<string | null> {
   if (opts.invite) rememberPendingInvite(opts.invite);
   const { error } = await getSupabase().auth.signInWithOtp({
     email: email.trim(),
     options: {
-      emailRedirectTo: callbackUrl({ invite: opts.invite }),
+      emailRedirectTo: callbackUrl({ invite: opts.invite, next: opts.next }),
       shouldCreateUser: opts.createUser ?? false,
       data: opts.name?.trim() ? { name: opts.name.trim() } : undefined,
     },

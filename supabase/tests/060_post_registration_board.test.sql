@@ -225,7 +225,9 @@ select is(pg_temp.try_as(2, $$insert into public.card_notes (person_id, body) va
 select is(pg_temp.try_as(5, $$insert into public.card_notes (person_id, body) values ('prb', 'x')$$), '42501', 'a crossline cannot');
 select is(pg_temp.try_as(6, $$insert into public.card_notes (person_id, body) values ('prb', 'x')$$), '42501', 'nor a candidate');
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (person_id, title) values ('prp1', 'Call Pia')$$), 'rows=1', 'a prospect''s card works as it did');
-select is(pg_temp.try_as(2, $$insert into public.card_tasks (person_id, title) values ('prcu', 'Call Cara')$$), '23514', 'a customer person has no card here');
+select is(pg_temp.try_as(2, $$insert into public.card_tasks (id, person_id, title) values ('t-prcu', 'prcu', 'Call Cara')$$), 'rows=1', 'a customer contact can also take a recruiting task');
+select pg_temp.as_postgres();
+delete from public.card_tasks where id = 't-prcu';
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (person_id, title) values ('pre', 'Call Eve')$$), 'rows=1', 'Eve (in progress, registered after the cutoff) takes a task');
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (person_id, title) values ('prh', 'Call Hal')$$), '23514', 'Hal''s card is finished: no new task (as before the steps existed)');
 select is(pg_temp.try_as(2, $$insert into public.card_tasks (person_id, title) values ('prg', 'Call Gus')$$), '23514', 'nor Gus''s');
@@ -241,9 +243,9 @@ update public.pipeline_cards set dropped_at = null where person_id = 'prb';
 
 -- The agent connector (E) ------------------------------------------------------------------------------------------------------------------
 insert into public.feature_switches (workspace_id, feature, enabled) values ('prw', 'agents', true);
-insert into public.agent_connections (id, user_id, person_id, workspace_id, label, key_hash, access, revoked_at) values
-  (pg_temp.conn(2), pg_temp.login(2), 'pra', 'prw', 'Alex write', pg_temp.hash('k2'), 'write', null),
-  (pg_temp.conn(5), pg_temp.login(5), 'prx', 'prw', 'Xavier write', pg_temp.hash('k5'), 'write', null);
+insert into public.agent_connections (id, user_id, person_id, workspace_id, label, key_hash, access, revoked_at, downline_write_until) values
+  (pg_temp.conn(2), pg_temp.login(2), 'pra', 'prw', 'Alex write', pg_temp.hash('k2'), 'write', null, now() + interval '4 hours'),
+  (pg_temp.conn(5), pg_temp.login(5), 'prx', 'prw', 'Xavier write', pg_temp.hash('k5'), 'write', null, null);
 select pg_temp.pretend_connector_session();
 create function pg_temp.no_card_writes() returns trigger language plpgsql as $$ begin raise exception 'a tool wrote a card' using errcode = 'XX888'; end $$;
 create trigger card_trap before insert or update or delete on public.pipeline_cards for each statement execute function pg_temp.no_card_writes();

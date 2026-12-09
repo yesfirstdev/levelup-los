@@ -34,13 +34,17 @@ export function VoicePlayer({ attachment, label }: { attachment: Attachment; lab
       setPlaying(false);
       setPos(0);
     };
+    const onPause = () => setPlaying(false);
+    const onPlay = () => setPlaying(true);
     a.addEventListener("timeupdate", tick);
     a.addEventListener("ended", end);
-    a.addEventListener("pause", () => setPlaying(false));
-    a.addEventListener("play", () => setPlaying(true));
+    a.addEventListener("pause", onPause);
+    a.addEventListener("play", onPlay);
     return () => {
       a.removeEventListener("timeupdate", tick);
       a.removeEventListener("ended", end);
+      a.removeEventListener("pause", onPause);
+      a.removeEventListener("play", onPlay);
     };
   }, [url]);
 

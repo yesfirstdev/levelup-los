@@ -16,8 +16,8 @@ describe("rosterWithout", () => {
     expect(byId.get("9")?.sponsorId).toBe("2");
     expect(byId.get("21")?.sponsorId).toBe("2");
     expect(byId.get("c8")?.ownerId).toBe("2");
-    expect(r.moved).toEqual(expect.arrayContaining(["9", "21"]));
-    expect(r.reassigned).toEqual(["c8"]);
+    expect(r.moved).toEqual(expect.arrayContaining(["700", "201"]));
+    expect(r.reassigned).toEqual(expect.arrayContaining(["9", "21", "c8"]));
   });
 
   it("keeps everyone below the removed person in their upline's downline", () => {

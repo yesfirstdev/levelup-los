@@ -5,13 +5,14 @@
  * Nothing in it has to be fetched from a web page: an agent is never told to obey a page.
  */
 
-export type AgentAccess = "read" | "write";
+export type AgentAccess = "read" | "write" | "delete";
 
 /** How long a pairing code works (`create_agent_pairing` sets ten minutes in the database). */
 export const PAIRING_MINUTES = 10;
 
 /** `{ACCESS}` in the text, per access level. */
 export const ACCESS_LINE: Record<AgentAccess, string> = {
+  delete: "read, change and delete my CRM data",
   write: "read and change my CRM data",
   read: "only read my CRM data",
 };

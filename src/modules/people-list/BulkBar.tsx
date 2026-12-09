@@ -111,7 +111,7 @@ export function BulkBar({
 }) {
   const [dialog, setDialog] = useState<DialogKind | null>(null);
   const n = rows.length;
-  const customers = segment === "customers";
+  const contacts = segment === "contacts";
   const dialogProps = (kind: DialogKind) => ({
     open: dialog === kind,
     onOpenChange: (o: boolean) => setDialog(o ? kind : null),
@@ -122,9 +122,7 @@ export function BulkBar({
   const checkInAll = () => {
     const ids = rows.map((r) => logContact({ personId: r.person.id }).id);
     toastWithUndo(
-      customers
-        ? `Contact logged for ${plural(n, "customer")}`
-        : `Check-in logged for ${people(n)}`,
+      contacts ? `Contact logged for ${plural(n, "contact")}` : `Check-in logged for ${people(n)}`,
       () => ids.forEach(removeContact),
       { undoneMessage: n === 1 ? "Check-in removed" : "Check-ins removed" },
     );
@@ -156,10 +154,10 @@ export function BulkBar({
         variant="soft"
         className={action}
         onClick={checkInAll}
-        aria-label={customers ? "Log contact" : "Check in"}
+        aria-label={contacts ? "Log contact" : "Check in"}
       >
         <Check aria-hidden="true" />
-        <span>{customers ? "Log contact" : "Check in"}</span>
+        <span>{contacts ? "Log contact" : "Check in"}</span>
       </Button>
       <Button
         size="sm"
@@ -175,7 +173,7 @@ export function BulkBar({
         size="sm"
         variant="outline"
         className={action}
-        onClick={() => exportRowsCsv(rows, customers ? "customers-selected" : "people-selected")}
+        onClick={() => exportRowsCsv(rows, contacts ? "contacts-selected" : "team-selected")}
         aria-label="Export selected as CSV"
       >
         <Download aria-hidden="true" />
@@ -189,7 +187,7 @@ export function BulkBar({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" side="top" className="w-56">
-          {!customers && (
+          {!contacts && (
             <>
               <DropdownMenuItem onSelect={() => setDialog("stage")}>
                 <TrendingUp /> Change stage
@@ -226,14 +224,14 @@ export function BulkBar({
 
       <AssignDialog {...dialogProps("event")} />
       <FollowUpDialog {...dialogProps("followup")} />
-      {!customers && <StageDialog {...dialogProps("stage")} everyone={everyone} />}
-      {!customers && <SponsorDialog {...dialogProps("sponsor")} everyone={everyone} />}
-      <TagDialog {...dialogProps("tag")} everyone={everyone} />
+      {!contacts && <StageDialog {...dialogProps("stage")} everyone={everyone} />}
+      {!contacts && <SponsorDialog {...dialogProps("sponsor")} everyone={everyone} />}
+      <TagDialog {...dialogProps("tag")} everyone={everyone} viewerId={viewerId} />
       <DeleteDialog
         {...dialogProps("delete")}
         everyone={everyone}
         viewerId={viewerId}
-        customers={customers}
+        contacts={contacts}
       />
     </div>
   );
@@ -406,10 +404,11 @@ function TagDialog({
   rows,
   onDone,
   everyone,
-}: DialogProps & { everyone: CrmPerson[] }) {
+  viewerId,
+}: DialogProps & { everyone: CrmPerson[]; viewerId: string }) {
   const [draft, setDraft] = useState("");
   const tag = cleanTag(draft);
-  const suggestions = useMemo(() => tagSuggestions(everyone), [everyone]);
+  const suggestions = useMemo(() => tagSuggestions(everyone, viewerId), [everyone, viewerId]);
   const plan = tag ? tagPlan(rows, tag) : null;
 
   const submit = (e?: React.FormEvent) => {
@@ -489,14 +488,14 @@ function DeleteDialog({
   onDone,
   everyone,
   viewerId,
-  customers,
-}: DialogProps & { everyone: CrmPerson[]; viewerId: string; customers: boolean }) {
+  contacts,
+}: DialogProps & { everyone: CrmPerson[]; viewerId: string; contacts: boolean }) {
   const plan = useMemo(
     () => deletePlan(rows, uplineIdsOf(everyone, viewerId)),
     [rows, everyone, viewerId],
   );
   const count = plan.apply.length;
-  const who = customers ? plural(count, "customer") : people(count);
+  const who = contacts ? plural(count, "contact") : people(count);
 
   const submit = () => {
     plan.apply.forEach((r) => removePerson(r.person.id));
@@ -511,9 +510,9 @@ function DeleteDialog({
           <AlertDialogTitle>{count ? `Delete ${who}?` : "Nobody to delete"}</AlertDialogTitle>
           <AlertDialogDescription>
             {count
-              ? customers
+              ? contacts
                 ? "Their sales history and event spots go with them. This can't be undone."
-                : "Anyone they sponsor and any customers they have move up to their sponsor. Their event spots and travel plans go with them. This can't be undone."
+                : "Anyone they sponsor and any contacts they have move up to their sponsor. Their event spots and travel plans go with them. This can't be undone."
               : "You can't delete yourself or anyone above you."}
             {count > 0 && skippedNote(plan) ? ` ${skippedNote(plan)}.` : ""}
           </AlertDialogDescription>

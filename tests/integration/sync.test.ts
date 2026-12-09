@@ -118,14 +118,15 @@ afterAll(async () => {
 });
 
 describe("loading what each person may see", () => {
-  it("Jamal loads himself, his downline and his own customer: 20 people", async () => {
+  it("Jamal loads himself, his downline and visible contacts: 49 people (20 core + unified contacts)", async () => {
     const snap = await fetchSnapshot(await login("jamal"), "4");
     const ids = new Set(snap.crm.people.map((p) => p.id));
-    expect(snap.crm.people).toHaveLength(20);
+    expect(snap.crm.people).toHaveLength(49);
+    expect([...ids].filter((id) => !id.startsWith("le-") && id !== "c11")).toHaveLength(20);
     expect(ids.has("4")).toBe(true);
     expect(ids.has("1")).toBe(false); // not his upline
     const customers = snap.crm.people.filter((p) => p.bizClass === "customer");
-    expect(customers.map((c) => c.ownerId)).toEqual(["4"]);
+    expect(customers.map((c) => c.ownerId).sort()).toEqual(["4", "700"]);
     expect(snap.crm.attendances.every((a) => ids.has(a.personId))).toBe(true);
     expect(snap.crm.events.length).toBeGreaterThan(0);
     // Chat: his conversations, and names for authors outside his CRM view.
@@ -145,7 +146,7 @@ describe("loading what each person may see", () => {
   it("signing in fills the stores before the app is ready", async () => {
     await signInApp("jamal");
     expect(useRemoteStore.getState().phase).toBe("ready");
-    expect(usePeopleStore.getState().people).toHaveLength(20);
+    expect(usePeopleStore.getState().people).toHaveLength(49);
     expect(getPerson("4")?.name).toBe("Jamal Brown");
     expect(useChatStore.getState().conversations.length).toBe(6);
   });

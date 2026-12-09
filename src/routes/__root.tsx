@@ -130,7 +130,12 @@ function RootComponent() {
 }
 
 /** Routes that render without a session (and without the shell). */
-const PUBLIC_ROUTES = new Set<string>(["/login", "/auth/callback", "/invite/$token"]);
+const PUBLIC_ROUTES = new Set<string>([
+  "/login",
+  "/auth/callback",
+  "/invite/$token",
+  "/oauth/authorize",
+]);
 
 /**
  * Logged out: only the public routes render (without the shell); anything

@@ -16,7 +16,13 @@ const ORDER: BizClass[] = ["ibo", "apprentice", "prospect", "customer"];
 /** Who is on the roster, by business stage (stage colors match the chips). */
 export function RosterMix({ rows }: { rows: Attendance[] }) {
   const people = usePeopleMap();
-  const counts: Record<BizClass, number> = { ibo: 0, apprentice: 0, prospect: 0, customer: 0 };
+  const counts: Record<BizClass, number> = {
+    ibo: 0,
+    apprentice: 0,
+    prospect: 0,
+    customer: 0,
+    contact: 0,
+  };
   for (const a of rows) {
     const p = people.get(a.personId);
     if (p) counts[effectiveBizClass(p)]++;

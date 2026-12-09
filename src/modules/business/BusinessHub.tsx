@@ -358,7 +358,7 @@ function PeopleTile() {
 function CustomersTile() {
   const c = useCustomerSummary();
   return (
-    <Tile link={{ to: "/customers" }} icon={Contact} tone="customers" title="Customers">
+    <Tile link={{ to: "/pipeline" }} icon={Contact} tone="customers" title="Customers">
       <Value value={c.count} note={c.count > 0 ? `${money(c.volume)}/mo` : undefined} />
       {c.count === 0 ? (
         <Meta>No customers yet</Meta>

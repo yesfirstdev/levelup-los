@@ -49,92 +49,104 @@ create function pg_temp.card_column(p_entry text) returns text language sql as $
 $$;
 
 -- Schema and seed ---------------------------------------------------------------
-select has_table('public', 'list_entries', 'list_entries exists');
+select has_table('public', 'upline_privacy', 'upline_privacy exists');
 select has_table('public', 'customer_steps', 'customer_steps exists');
 select has_table('public', 'customer_step_hides', 'customer_step_hides exists');
 select has_table('public', 'customer_cards', 'customer_cards exists');
 select has_table('public', 'customer_moves', 'customer_moves exists');
 select has_column('public', 'people', 'ditto_since', 'people.ditto_since exists');
-select is((select name from public.list_entries where id = 'le-700-1'), 'Dana Lewis', 'seed: Tasha''s first name');
-select is((select customer_id from public.list_entries where id = 'le-700-20'), 'c11',
+select is((select name from public.people where id = 'le-700-1'), 'Dana Lewis', 'seed: Tasha''s first contact');
+select is((select row(biz_class, owner_id, name)::text from public.people where id = 'c11'),
+  row('customer', '700', 'Lena Duarte')::text,
   'seed: Lena Duarte is Tasha''s customer');
 
--- Visibility: Jamal sees his list and Tasha's, never his upline's or a crossline's ---
+-- Visibility: Jamal sees his contacts and Tasha's by default, never his upline's or a crossline's ---
 select pg_temp.login('4');
-select is(array(select distinct owner_id from public.list_entries where id like 'le-%' order by 1),
-  array['4', '700'], 'Jamal reads his own list and his downline''s');
+select is(array(select distinct owner_id from public.people where id like 'le-%' order by 1),
+  array['4', '700'], 'Jamal reads his own contacts and his downline''s');
 select is((select count(*)::int from public.customer_steps), 3,
   'Jamal inherits Maria''s three customer steps');
-select is(pg_temp.card_column('le-700-20'), 'first_sale', 'Jamal sees Tasha''s cards');
+select is(pg_temp.card_column('c11'), 'first_sale', 'Jamal sees Tasha''s customer cards');
 select is(pg_temp.card_column('le-1-24'), null, 'not his upline''s cards');
 select is((select count(*)::int from public.customer_moves where owner_id not in ('4', '700')), 0,
-  'only moves of his team''s lists');
-select is((select count(*)::int from public.people where id = 'c11'), 0,
-  'the name is visible, the customer record stays private to Tasha');
+  'only moves of his team''s contacts');
+select is((select count(*)::int from public.people where id = 'c11'), 1,
+  'Jamal sees Tasha''s customer by default');
 
--- Lists: the owner and their uplines write; not crosslines, not prospects' lists ---
-select lives_ok($$insert into public.list_entries (id, owner_id, name, how_known)
-  values ('le-test-1', '700', 'Test Friend', 'Gym')$$, 'Jamal adds a name to Tasha''s list');
-select is((select added_by from public.list_entries where id = 'le-test-1'), '4',
-  'the name shows who added it');
-select throws_ok($$insert into public.list_entries (owner_id, name) values ('3', 'Sneaky')$$,
+-- Contacts: the owner and uplines write; upline_privacy can restrict to view or private ---
+select lives_ok($$insert into public.people (id, biz_class, owner_id, sponsor_id, name, how_known)
+  values ('le-test-1', 'contact', '700', '700', 'Test Friend', 'Gym')$$, 'Jamal adds a contact for Tasha');
+select is((select added_by from public.people where id = 'le-test-1'), '4',
+  'the contact shows who added it');
+select throws_ok($$insert into public.people (biz_class, owner_id, sponsor_id, name) values ('contact', '3', '3', 'Sneaky')$$,
   '42501', null, 'not to a crossline''s list');
-select throws_ok($$insert into public.list_entries (owner_id, name) values ('1', 'Sneaky')$$,
+select throws_ok($$insert into public.people (biz_class, owner_id, sponsor_id, name) values ('contact', '1', '1', 'Sneaky')$$,
   '42501', null, 'not to his upline''s list');
-select throws_ok($$insert into public.list_entries (owner_id, name) values ('9', 'Sneaky')$$,
-  '42501', null, 'prospects have no list');
-select throws_ok($$insert into public.list_entries (owner_id, name, customer_id) values ('4', 'Sneaky', 'c8')$$,
-  '42501', null, 'a customer link is never written by the app');
-select throws_ok($$insert into public.list_entries (owner_id, name) values ('4', '  ')$$,
+select throws_ok($$insert into public.people (biz_class, owner_id, sponsor_id, name) values ('contact', '9', '9', 'Sneaky')$$,
+  '23514', null, 'prospects cannot own contacts');
+select throws_ok($$insert into public.people (biz_class, owner_id, sponsor_id, name) values ('contact', '4', '4', '  ')$$,
   '23514', null, 'a name is needed');
-select is(pg_temp.affected($$update public.list_entries set rating = 'hot' where id = 'le-700-1'$$), 1,
-  'Jamal edits a name on Tasha''s list');
-select throws_ok($$update public.list_entries set owner_id = '4' where id = 'le-700-1'$$,
-  '42501', null, 'a name never moves to another list');
-select throws_ok($$update public.list_entries set customer_id = 'c8' where id = 'le-700-1'$$,
-  '42501', null, 'nor gets a customer by hand');
+select is(pg_temp.affected($$update public.people set rating = 'hot' where id = 'le-700-1'$$), 1,
+  'Jamal edits a contact of Tasha''s');
+select throws_ok($$update public.people set owner_id = '3' where id = 'le-700-1'$$,
+  '42501', null, 'a contact never moves to a crossline');
+
+select pg_temp.login('700');
+insert into public.upline_privacy (workspace_id, person_id, contacts_access) values ('w1', '700', 'view');
+select pg_temp.login('4');
+select is((select count(*)::int from public.people where id = 'c11'), 1,
+  'with contacts_access=view Jamal still sees Tasha''s customer');
+select throws_ok($$insert into public.people (id, biz_class, owner_id, sponsor_id, name) values ('le-test-2', 'contact', '700', '700', 'Blocked')$$,
+  '42501', null, 'with contacts_access=view Jamal cannot add contacts for Tasha');
+select throws_ok($$select public.move_customer_card('le-700-1', 'contact')$$,
+  '42501', null, 'nor move Tasha''s customer card');
+select pg_temp.login('700');
+update public.upline_privacy set contacts_access = 'private' where person_id = '700';
+select pg_temp.login('4');
+select is((select count(*)::int from public.people where id = 'c11'), 0,
+  'with contacts_access=private Jamal does not see Tasha''s customer');
+select is((select count(*)::int from public.customer_cards where entry_id = 'c11'), 0,
+  'nor Tasha''s customer card');
+select pg_temp.logout();
+delete from public.upline_privacy where person_id = '700';
+select pg_temp.login('4');
 
 -- Cards and moves only through move_customer_card() ---------------------------------
 select throws_ok($$insert into public.customer_moves (entry_id, owner_id, to_column, band)
   values ('le-700-1', '700', 'on_ditto', 'on_ditto')$$, '42501', null, 'nobody writes a move directly');
 select throws_ok($$insert into public.customer_cards (entry_id, column_id) values ('le-700-1', 'contact')$$,
   '42501', null, 'a new card starts in Not contacted yet');
-select throws_ok($$update public.customer_cards set column_id = 'on_ditto' where entry_id = 'le-700-20'$$,
+select throws_ok($$update public.customer_cards set column_id = 'on_ditto' where entry_id = 'c11'$$,
   '42501', null, 'a card''s column changes only through a move');
-select lives_ok($$update public.customer_cards set note = 'Offer Ditto' where entry_id = 'le-700-20'$$,
+select lives_ok($$update public.customer_cards set note = 'Offer Ditto' where entry_id = 'c11'$$,
   'the note is edited directly');
 select throws_ok($$select public.move_customer_card('le-700-1', 'not_contacted')$$, '22023', null,
-  'already there (a name without a card is in Not contacted yet)');
+  'already there (a contact without a card is in Not contacted yet)');
 select throws_ok($$select public.move_customer_card('le-700-1', 'cs-nowhere')$$, '22023', null,
   'unknown columns are refused');
 select throws_ok($$select public.move_customer_card('le-3-1', 'contact')$$, 'P0002', null,
-  'a crossline''s names can''t be moved');
+  'a crossline''s contacts can''t be moved');
 
 select lives_ok($$select public.move_customer_card('le-700-1', 'cs-sampled', 'cm-test-1')$$,
-  'Jamal moves Tasha''s name to an inherited step');
+  'Jamal moves Tasha''s contact to an inherited step');
 select is(pg_temp.card_column('le-700-1'), 'cs-sampled', 'the card is in the step');
 select is((select row(from_column, band, owner_id, moved_by)::text from public.customer_moves where id = 'cm-test-1'),
-  row(null::text, 'contact', '700', '4')::text, 'the move is recorded under Tasha''s list, by Jamal');
+  row(null::text, 'contact', '700', '4')::text, 'the move is recorded under Tasha, by Jamal');
 
--- First sale makes a customer of the list's owner -------------------------------------
-select lives_ok($$select public.move_customer_card('le-700-2', 'first_sale', 'cm-test-2', 'cust-test')$$,
+-- First sale & On Ditto update the unified Contact in place -------------------------
+select lives_ok($$select public.move_customer_card('le-700-2', 'first_sale', 'cm-test-2')$$,
   'straight to First sale');
-select is((select customer_id from public.list_entries where id = 'le-700-2'), 'cust-test',
-  'the name is linked to its new customer');
-select is((select count(*)::int from public.people where id = 'cust-test'), 0,
-  'the customer is Tasha''s (private), so Jamal doesn''t read it');
-select is((select created_customer_id from public.customer_moves where id = 'cm-test-2'), 'cust-test',
-  'the move remembers the customer it made');
+select is(pg_temp.card_column('le-700-2'), 'first_sale', 'Chris Mora card is in First sale');
+select is((select created_customer_id from public.customer_moves where id = 'cm-test-2'), null,
+  'no duplicate customer row is created');
 select pg_temp.logout();
-select is((select row(biz_class, owner_id, name)::text from public.people where id = 'cust-test'),
-  row('customer', '700', 'Chris Mora')::text, 'a customer owned by Tasha, with the name''s details');
-select is((select count(*)::int from public.activity where related_person_id = 'cust-test' and kind = 'created'), 1,
-  'the new customer is in the activity timeline');
+select is((select row(biz_class, owner_id, name)::text from public.people where id = 'le-700-2'),
+  row('contact', '700', 'Chris Mora')::text, 'Chris Mora remains the unified Contact row under Tasha');
 
 select pg_temp.login('4');
 select lives_ok($$select public.move_customer_card('le-700-2', 'on_ditto', 'cm-test-3')$$, 'then On Ditto');
 select pg_temp.logout();
-select ok((select ditto_since is not null from public.people where id = 'cust-test'), 'marked on Ditto');
+select ok((select ditto_since is not null from public.people where id = 'le-700-2'), 'marked on Ditto');
 select ok((select set_ditto from public.customer_moves where id = 'cm-test-3'), 'the move remembers it');
 
 -- Undo: only your own latest move, within the hour ---------------------------------------
@@ -143,19 +155,19 @@ select is(pg_temp.affected($$delete from public.customer_moves where id = 'cm-te
   'Anita can''t undo Jamal''s move');
 select pg_temp.login('4');
 select is(pg_temp.affected($$delete from public.customer_moves where id = 'cm-test-2'$$), 0,
-  'only the latest move of a name can be undone');
+  'only the latest move of a contact can be undone');
 select is(pg_temp.affected($$delete from public.customer_moves where id = 'cm-test-3'$$), 1,
   'Jamal undoes his On Ditto move');
 select is(pg_temp.card_column('le-700-2'), 'first_sale', 'the card goes back');
 select pg_temp.logout();
-select is((select ditto_since from public.people where id = 'cust-test'), null, 'and Ditto is cleared');
+select is((select ditto_since from public.people where id = 'le-700-2'), null, 'and Ditto is cleared');
 select pg_temp.login('4');
 select is(pg_temp.affected($$delete from public.customer_moves where id = 'cm-test-2'$$), 1,
   'then the first sale');
-select is(pg_temp.card_column('le-700-2'), null, 'the name is back on the list (no card)');
-select is((select customer_id from public.list_entries where id = 'le-700-2'), null, 'with no customer link');
+select is(pg_temp.card_column('le-700-2'), null, 'the contact is back in Not contacted yet (no card)');
 select pg_temp.logout();
-select is((select count(*)::int from public.people where id = 'cust-test'), 0, 'the customer it made is gone');
+select is((select row(biz_class, owner_id)::text from public.people where id = 'le-700-2'),
+  row('contact', '700')::text, 'the unified Contact stays');
 
 -- Steps: inherited and hidden like recruiting steps; milestones are locked -----------------
 select pg_temp.login('4');
@@ -173,9 +185,10 @@ select is(pg_temp.card_column('le-1-24'), 'first_meeting', 'its cards go back to
 
 -- Candidates have no list -------------------------------------------------------------
 select pg_temp.login('20');
-select is((select count(*)::int from public.list_entries) + (select count(*)::int from public.customer_cards)
+select is((select count(*)::int from public.people where biz_class in ('contact', 'customer'))
+  + (select count(*)::int from public.customer_cards)
   + (select count(*)::int from public.customer_moves) + (select count(*)::int from public.customer_steps), 0,
-  'Beau reads no lists, cards, moves or steps');
+  'Beau reads no contacts, cards, moves or steps');
 select throws_ok($$select public.move_customer_card('le-700-1', 'contact')$$, '42501', null,
   'and can''t move anything');
 select pg_temp.logout();

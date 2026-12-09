@@ -1,32 +1,114 @@
 import { useEffect, useMemo } from "react";
-import { useCrmStore } from "@/stores/crmStore";
-import { usePeopleStore } from "@/stores/peopleStore";
+import { useCrmStore, type Sale } from "@/stores/crmStore";
+import { usePeopleStore, type CrmPerson } from "@/stores/peopleStore";
 import { useSessionStore } from "@/stores/sessionStore";
+import { IS_SUPABASE } from "@/lib/config";
 import { localDate } from "@/lib/dates";
-import { visibleIdSet, type Viewer } from "../access";
+import type { UplinePrivacyMap, Viewer } from "../access";
 import { getViewer, useViewer } from "../session";
-import { useVisibleIds } from "../people";
+import { getVisibleIdSet, useVisibleIds } from "../people";
+import { useRemoteStore, type MonthlySalesTotal } from "../remote/extras";
+import {
+  canViewDetailedSalesFor,
+  getUplinePrivacyMap,
+  useUplinePrivacyMap,
+} from "../uplinePrivacy";
 import {
   growthPath,
   hasEverReachedMilestone,
   isMilestoneHeld,
   monthOfDate,
   monthPv,
+  saleSellerId,
   type GrowthInput,
 } from "./engine";
 import { recordMilestoneHistory } from "./mutations";
-import type { GrowthMilestoneCode, GrowthPath, PvOverride } from "./types";
+import type {
+  GrowthMilestoneCode,
+  GrowthPath,
+  MilestoneHistory,
+  MilestoneMark,
+  PvOverride,
+} from "./types";
+
+function buildGrowthInput(
+  people: CrmPerson[],
+  rawSales: Sale[],
+  overrides: PvOverride[],
+  marks: MilestoneMark[],
+  history: MilestoneHistory[],
+  viewer: Viewer,
+  privacy: UplinePrivacyMap,
+  remoteSalesTotals: MonthlySalesTotal[],
+  today: string,
+): GrowthInput {
+  const hiddenSellerIds = new Set<string>();
+  for (const [personId, rule] of privacy) {
+    if (personId === viewer?.personId) continue;
+    if (rule.salesAccess === "totals_only" || rule.contactsAccess === "private") {
+      hiddenSellerIds.add(personId);
+    }
+  }
+  if (IS_SUPABASE) {
+    return {
+      people,
+      sales: rawSales,
+      overrides,
+      marks,
+      history,
+      salesTotals: hiddenSellerIds.size
+        ? remoteSalesTotals.filter((t) => hiddenSellerIds.has(t.personId))
+        : [],
+    };
+  }
+  if (!hiddenSellerIds.size) {
+    return { people, sales: rawSales, overrides, marks, history };
+  }
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const visibleSales: Sale[] = [];
+  const totalsByKey = new Map<string, MonthlySalesTotal>();
+  for (const s of rawSales) {
+    const seller = saleSellerId(s, byId);
+    const isCustomerSale = seller !== s.customerId;
+    if (!seller || canViewDetailedSalesFor(viewer, seller, privacy, isCustomerSale)) {
+      visibleSales.push(s);
+    }
+    if (!seller || !hiddenSellerIds.has(seller) || !s.date || s.date > today) continue;
+    const month = monthOfDate(s.date);
+    const key = `${seller}|${month}`;
+    let agg = totalsByKey.get(key);
+    if (!agg) {
+      agg = { personId: seller, month, totalPv: 0, totalAmount: 0, saleCount: 0 };
+      totalsByKey.set(key, agg);
+    }
+    agg.totalPv += Number(s.pv ?? 0);
+    agg.totalAmount += Number(s.amount ?? 0);
+    agg.saleCount += 1;
+  }
+  return {
+    people,
+    sales: visibleSales,
+    overrides,
+    marks,
+    history,
+    salesTotals: [...totalsByKey.values()],
+  };
+}
 
 /** Everything the engine reads, from the stores (non-reactive). */
 function currentInput(): GrowthInput {
   const crm = useCrmStore.getState();
-  return {
-    people: usePeopleStore.getState().people,
-    sales: crm.sales,
-    overrides: crm.pvOverrides,
-    marks: crm.milestoneMarks,
-    history: crm.milestoneHistory,
-  };
+  return buildGrowthInput(
+    usePeopleStore.getState().people,
+    crm.sales,
+    crm.pvOverrides,
+    crm.milestoneMarks,
+    crm.milestoneHistory,
+    getViewer(),
+    getUplinePrivacyMap(),
+    useRemoteStore.getState().salesTotals,
+    localDate(),
+  );
 }
 
 function useGrowthInput(): GrowthInput {
@@ -35,9 +117,24 @@ function useGrowthInput(): GrowthInput {
   const overrides = useCrmStore((s) => s.pvOverrides);
   const marks = useCrmStore((s) => s.milestoneMarks);
   const history = useCrmStore((s) => s.milestoneHistory);
+  const viewer = useViewer();
+  const privacy = useUplinePrivacyMap();
+  const remoteSalesTotals = useRemoteStore((s) => s.salesTotals);
+  const today = localDate();
   return useMemo(
-    () => ({ people, sales, overrides, marks, history }),
-    [people, sales, overrides, marks, history],
+    () =>
+      buildGrowthInput(
+        people,
+        sales,
+        overrides,
+        marks,
+        history,
+        viewer,
+        privacy,
+        remoteSalesTotals,
+        today,
+      ),
+    [people, sales, overrides, marks, history, viewer, privacy, remoteSalesTotals, today],
   );
 }
 
@@ -65,7 +162,7 @@ export function useMyGrowthPath(): GrowthPath | undefined {
 /** Non-reactive `useGrowthPath` (route loaders, event handlers). */
 export function getGrowthPath(personId: string): GrowthPath | undefined {
   const input = currentInput();
-  if (!visibleIdSet(input.people, getViewer()).has(personId)) return undefined;
+  if (!getVisibleIdSet().has(personId)) return undefined;
   return growthPath(input, personId, localDate());
 }
 
@@ -78,7 +175,7 @@ export function getGrowthPath(personId: string): GrowthPath | undefined {
  */
 export function hasEverReached(personId: string, code: GrowthMilestoneCode): boolean {
   const input = currentInput();
-  if (!visibleIdSet(input.people, getViewer()).has(personId)) return false;
+  if (!getVisibleIdSet().has(personId)) return false;
   return hasEverReachedMilestone(input, personId, code, localDate());
 }
 
@@ -98,7 +195,7 @@ export function useHasEverReached(
  */
 export function isHeld(personId: string, code: GrowthMilestoneCode): boolean {
   const input = currentInput();
-  if (!visibleIdSet(input.people, getViewer()).has(personId)) return false;
+  if (!getVisibleIdSet().has(personId)) return false;
   return isMilestoneHeld(input, personId, code, localDate());
 }
 
@@ -164,7 +261,7 @@ export function isUplineOf(
   if (!viewer || viewer.role === "candidate" || viewer.personId === personId) return false;
   if (viewer.deputyOf?.includes(personId)) return false;
   const p = people.find((x) => x.id === personId);
-  return !!p && p.bizClass !== "customer" && visible.has(personId);
+  return !!p && p.bizClass !== "customer" && p.bizClass !== "contact" && visible.has(personId);
 }
 
 /**
@@ -182,5 +279,5 @@ export function useCanCoach(personId: string | undefined): boolean {
 export function canCoach(personId: string): boolean {
   const people = usePeopleStore.getState().people;
   const viewer = getViewer();
-  return isUplineOf(people, visibleIdSet(people, viewer), viewer, personId);
+  return isUplineOf(people, getVisibleIdSet(), viewer, personId);
 }

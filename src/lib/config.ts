@@ -49,17 +49,23 @@ export function resolveDataSource(env: DataSourceEnv): {
   return { source: configured ? "supabase" : "local", warning };
 }
 
-const resolved = resolveDataSource(import.meta.env);
+declare const __BUILD_DATA_SOURCE__: DataSource | undefined;
+
+const buildSource: DataSource | undefined =
+  typeof __BUILD_DATA_SOURCE__ === "string" ? __BUILD_DATA_SOURCE__ : undefined;
+const metaEnv: DataSourceEnv =
+  typeof import.meta.env === "object" && import.meta.env ? import.meta.env : {};
+const resolved = buildSource ? { source: buildSource } : resolveDataSource(metaEnv);
 if (resolved.warning) console.warn(`[config] ${resolved.warning}`);
 
 /** Where data and sign-in come from (fixed at build time). */
-export const DATA_SOURCE: DataSource = resolved.source;
+export const DATA_SOURCE: DataSource = buildSource ?? resolved.source;
 export const IS_SUPABASE = DATA_SOURCE === "supabase";
 /** Browser-storage demo with the demo-user picker and "Reset demo data". */
 export const IS_LOCAL_DEMO = DATA_SOURCE === "local";
 
-export const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim() ?? "";
-export const SUPABASE_ANON_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() ?? "";
+export const SUPABASE_URL = import.meta.env?.VITE_SUPABASE_URL?.trim() ?? "";
+export const SUPABASE_ANON_KEY = import.meta.env?.VITE_SUPABASE_ANON_KEY?.trim() ?? "";
 
 /**
  * Pure: absolute URL of an in-app path, respecting the deploy base
@@ -73,5 +79,5 @@ export function absoluteAppUrl(origin: string, base: string, path: string): stri
 
 /** Absolute URL of an in-app path for this deployment (for emails and shareable links). */
 export function appUrl(path: string): string {
-  return absoluteAppUrl(window.location.origin, import.meta.env.BASE_URL, path);
+  return absoluteAppUrl(window.location.origin, import.meta.env?.BASE_URL ?? "/", path);
 }

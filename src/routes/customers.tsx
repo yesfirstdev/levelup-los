@@ -1,17 +1,12 @@
 import { pageTitle } from "@/lib/brand";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { CustomersPage, type CustomersTab } from "@/modules/customers/CustomersPage";
+import { createFileRoute, Navigate, redirect } from "@tanstack/react-router";
 
-interface CustomersSearch {
+export interface CustomersSearch {
   tab?: "list" | "customers";
-  /** Your list: whose list (an upline opening a downline's), default yours. */
+  /** Legacy param preserved for external link compatibility. */
   owner?: string;
 }
 
-/**
- * `/customers` opens the customer pipeline; `?tab=list` your list
- * (`&owner=<id>` a downline's), `?tab=customers` your customers.
- */
 export const Route = createFileRoute("/customers")({
   validateSearch: (search: Record<string, unknown>): CustomersSearch => ({
     tab: search.tab === "list" || search.tab === "customers" ? search.tab : undefined,
@@ -21,43 +16,39 @@ export const Route = createFileRoute("/customers")({
         ? String(search.owner)
         : undefined,
   }),
+  beforeLoad: ({ search }) => {
+    if (search.tab === "customers") {
+      throw redirect({
+        to: "/people",
+        search: { cust: "customers", sort: "monthlyAvg" },
+        replace: true,
+      });
+    }
+    if (search.tab === "list") {
+      throw redirect({
+        to: "/people",
+        replace: true,
+      });
+    }
+    throw redirect({
+      to: "/pipeline",
+      search: { board: "customer" },
+      replace: true,
+    });
+  },
   head: () => ({
-    meta: [
-      { title: pageTitle("Customers") },
-      {
-        name: "description",
-        content: "Your customer pipeline, your list and your private customer list.",
-      },
-      { property: "og:title", content: pageTitle("Customers") },
-      {
-        property: "og:description",
-        content: "Your customer pipeline, your list and your private customer list.",
-      },
-      { property: "og:type", content: "website" },
-      { name: "twitter:card", content: "summary" },
-    ],
+    meta: [{ title: pageTitle("Customers") }],
   }),
-  component: CustomersRoute,
+  component: CustomersRedirectRoute,
 });
 
-function CustomersRoute() {
+function CustomersRedirectRoute() {
   const search = Route.useSearch();
-  const navigate = useNavigate({ from: Route.fullPath });
-  const tab: CustomersTab = search.tab ?? "pipeline";
-  return (
-    <CustomersPage
-      tab={tab}
-      owner={search.owner}
-      onTab={(t, owner) =>
-        navigate({
-          search: {
-            tab: t === "pipeline" ? undefined : t,
-            owner: t === "list" ? owner : undefined,
-          },
-          replace: true,
-          resetScroll: false,
-        })
-      }
-    />
-  );
+  if (search.tab === "customers") {
+    return <Navigate to="/people" search={{ cust: "customers", sort: "monthlyAvg" }} replace />;
+  }
+  if (search.tab === "list") {
+    return <Navigate to="/people" replace />;
+  }
+  return <Navigate to="/pipeline" search={{ board: "customer" }} replace />;
 }

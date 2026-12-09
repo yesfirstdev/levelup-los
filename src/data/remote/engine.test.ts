@@ -259,4 +259,32 @@ describe("sync engine: deletes", () => {
     await whenIdle();
     expect(fake.calls.map((c) => c.changes)).toEqual([{ name: "Uno" }]);
   });
+
+  it("drops queued follow-up edits for a row whose earlier batch failed, then allows fresh edits", async () => {
+    let failFirst = true;
+    const { calls } = start((c) => {
+      if (c.kind === "update" && failFirst) {
+        failFirst = false;
+        return true;
+      }
+      return false;
+    });
+    replaceStore(binding, { events: [{ id: "e1", name: "One" }] });
+    // Batch 1 (will fail) and Batch 2 (queued against Batch 1's optimistic baseline).
+    useToy.setState({ events: [{ id: "e1", name: "v1" }] });
+    flush();
+    useToy.setState({ events: [{ id: "e1", name: "v2" }] });
+    flush();
+    await whenIdle();
+    // Batch 2 must be skipped instead of sending a stale delta after Batch 1 reverted.
+    expect(calls).toHaveLength(1);
+    expect(useToy.getState().events).toEqual([{ id: "e1", name: "One" }]);
+
+    // A brand-new edit after the revert succeeds normally.
+    useToy.setState({ events: [{ id: "e1", name: "Fresh" }] });
+    await whenIdle();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].changes).toEqual({ name: "Fresh" });
+    expect(useToy.getState().events).toEqual([{ id: "e1", name: "Fresh" }]);
+  });
 });

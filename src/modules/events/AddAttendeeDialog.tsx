@@ -104,7 +104,13 @@ function AddForm({
     } else {
       const name = newName.trim();
       if (!name) return setError("Type their name.");
-      const p = addPerson({ name, bizClass: "prospect", sponsorId: user.personId });
+      const p = addPerson({
+        name,
+        bizClass: "prospect",
+        ownerId: user.personId,
+        sponsorId: user.personId,
+        addedBy: user.personId,
+      });
       assignToEvent(eventId, p.id);
       toast.success(`${name} added to your team and this event`);
     }

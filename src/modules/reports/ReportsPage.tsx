@@ -66,7 +66,7 @@ export function ReportsPage() {
 
 /** Builds every report from visibility-filtered @/data hooks. */
 function useReports(): Report[] {
-  const people = useVisiblePeople();
+  const people = useVisiblePeople({ includeArchived: true });
   const learning = useTeamLearning();
   const customers = useVisibleCustomers();
   const lastContacts = useLastContactMap();

@@ -17,16 +17,32 @@ const row = (
   type: PersonRow["type"],
   referralSource: boolean,
   tags?: string[],
-): PersonRow =>
-  ({
+): PersonRow => {
+  const isTeam = bizClass === "apprentice" || bizClass === "ibo";
+  return {
     person: { id, name: id, bizClass, tags },
+    segment: isTeam ? "team" : "contacts",
+    archived: false,
     stage: bizClass,
     type,
+    listTier: null,
+    rating: null,
+    spend: { ltv: 0, monthlyAvgSpend: 0, saleCount: 0, hasSales: false },
+    customerStatus: { key: "not_contacted", label: "Not contacted yet", onDitto: false },
+    recruitingStatus: {
+      key: "not_in_pipeline",
+      label: "Not in pipeline",
+      inPipeline: false,
+      isPrivate: false,
+    },
+    canEdit: true,
+    canArchive: !isTeam,
     referralSource,
     contact: {},
     showRate: { attended: 0, eligible: 0, pct: 0 },
     missing: [],
-  }) as unknown as PersonRow;
+  } as unknown as PersonRow;
+};
 
 describe("People CSV", () => {
   beforeEach(() => void (saved.length = 0));
@@ -55,9 +71,7 @@ describe("People CSV", () => {
       "IBO",
       "Customer",
     ]);
-    // The stored stage column is untouched.
     expect(lines.map((l) => cell(l, "PipelineStage"))).toEqual(["", "", "", "", "", ""]);
-    // Derived or hand-set, "Referral source" is in Tags once; other tags stay.
     const tagCells = lines.map((l) => cell(l, "Tags").replaceAll('"', ""));
     expect(tagCells).toEqual([
       "",

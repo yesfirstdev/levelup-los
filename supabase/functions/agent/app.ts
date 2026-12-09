@@ -4,6 +4,12 @@
  * interface: no Deno, no driver, testable with vitest. index.ts wires it to the real thing.
  *
  *   POST /pair                        one-time code + label -> connection key (shown once)
+ *   GET  /.well-known/oauth-protected-resource[/mcp]   RFC 9728 metadata (when AGENT_APP_URL is set)
+ *   GET  /.well-known/openid-configuration             OIDC / RFC 8414 metadata (when AGENT_APP_URL is set)
+ *   GET  /.well-known/oauth-authorization-server       RFC 8414 metadata (when AGENT_APP_URL is set)
+ *   POST /oauth/register              RFC 7591 Dynamic Client Registration
+ *   POST /oauth/token                 OAuth 2.1 token exchange & refresh (PKCE S256)
+ *   POST /oauth/revoke                RFC 7009 token revocation
  *   POST /mcp                         MCP over Streamable HTTP (mcp.ts)
  *   GET  /tools                       the tool list, as JSON
  *   POST /tools/<name>                one tool call, JSON body = the arguments
@@ -12,6 +18,15 @@ import { bearerKey, sha256Hex } from "./crypto.ts";
 import type { AgentDb, Connection } from "./db.ts";
 import { json, readJson } from "./http.ts";
 import { handleMcp } from "./mcp.ts";
+import {
+  authorizationServerMetadata,
+  exchangeToken,
+  normaliseAppUrl,
+  protectedResourceMetadata,
+  registerClient,
+  revokeToken,
+  type OAuthConfig,
+} from "./oauth.ts";
 import { pair } from "./pair.ts";
 import { runTool } from "./run.ts";
 import { toolList } from "./tools.ts";
@@ -21,11 +36,20 @@ export interface AppDeps {
   db: AgentDb | null;
   /** https://<project>.supabase.co/functions/v1/agent, no trailing slash. */
   baseUrl: string;
+  /**
+   * Hosted CRM base URL (from AGENT_APP_URL, no trailing slash) where `/oauth/authorize` lives.
+   * When omitted or invalid, OAuth 2.1 endpoints answer 404 and /mcp keeps plain Bearer 401.
+   */
+  appUrl?: string | null;
+  /** Optional extra HTTPS origins allowed in DCR redirect_uris. */
+  extraRedirectOrigins?: string[];
 }
 
-const unauthorized = () =>
+const unauthorized = (resourceMetadata?: string) =>
   json({ error: "invalid_key", message: "Unknown, malformed or revoked connection key." }, 401, {
-    "www-authenticate": 'Bearer realm="agent"',
+    "www-authenticate": resourceMetadata
+      ? `Bearer realm="agent", resource_metadata="${resourceMetadata}"`
+      : 'Bearer realm="agent"',
   });
 
 /** The path below the function's name, whatever prefix the gateway puts in front. */
@@ -41,6 +65,12 @@ async function authenticate(req: Request, db: AgentDb): Promise<Connection | nul
 
 export function createHandler(deps: AppDeps): (req: Request) => Promise<Response> {
   const { db, baseUrl } = deps;
+  const appUrl = normaliseAppUrl(deps.appUrl);
+  const oauth: OAuthConfig | null = appUrl
+    ? { appUrl, extraRedirectOrigins: deps.extraRedirectOrigins ?? [] }
+    : null;
+  const resourceMetadataUrl = oauth ? `${baseUrl}/.well-known/oauth-protected-resource` : undefined;
+
   return async (req) => {
     try {
       // No browser is a supported client and there are no CORS headers: a request that says it comes
@@ -74,9 +104,43 @@ export function createHandler(deps: AppDeps): (req: Request) => Promise<Response
           : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
       }
 
+      if (oauth) {
+        if (
+          path === "/.well-known/oauth-protected-resource" ||
+          path === "/.well-known/oauth-protected-resource/mcp"
+        ) {
+          return req.method === "GET"
+            ? json(protectedResourceMetadata(baseUrl))
+            : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+        }
+        if (
+          path === "/.well-known/openid-configuration" ||
+          path === "/.well-known/oauth-authorization-server"
+        ) {
+          return req.method === "GET"
+            ? json(authorizationServerMetadata(baseUrl, oauth.appUrl))
+            : json({ error: "method_not_allowed" }, 405, { allow: "GET" });
+        }
+        if (path === "/oauth/register") {
+          return req.method === "POST"
+            ? await registerClient(req, db, oauth)
+            : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+        }
+        if (path === "/oauth/token") {
+          return req.method === "POST"
+            ? await exchangeToken(req, db, baseUrl)
+            : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+        }
+        if (path === "/oauth/revoke") {
+          return req.method === "POST"
+            ? await revokeToken(req, db)
+            : json({ error: "method_not_allowed" }, 405, { allow: "POST" });
+        }
+      }
+
       if (path === "/mcp" || path === "/tools" || path.startsWith("/tools/")) {
         const conn = await authenticate(req, db);
-        if (!conn) return unauthorized();
+        if (!conn) return unauthorized(path === "/mcp" ? resourceMetadataUrl : undefined);
         if (path === "/mcp") return await handleMcp(req, db, conn);
         if (path === "/tools") {
           if (req.method !== "GET")

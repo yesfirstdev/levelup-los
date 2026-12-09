@@ -27,6 +27,15 @@ export interface RsvpCounts {
   maybe: number;
 }
 
+export interface MonthlySalesTotal {
+  personId: string;
+  /** Calendar month, "YYYY-MM". */
+  month: string;
+  totalPv: number;
+  totalAmount: number;
+  saleCount: number;
+}
+
 /** idle: signed out / local mode; loading: first load after sign-in; ready; error. */
 export type SyncPhase = "idle" | "loading" | "ready" | "error";
 
@@ -36,6 +45,8 @@ interface RemoteState {
   rsvpCounts: Record<string, RsvpCounts> | null;
   /** sponsor_chain(me): root first, the signed-in person last. */
   chain: ChainEntry[];
+  /** Monthly aggregate sales totals from `downline_monthly_sales_totals()` for Growth Path. */
+  salesTotals: MonthlySalesTotal[];
   phase: SyncPhase;
 }
 
@@ -48,6 +59,7 @@ export const useRemoteStore = create<RemoteState>()(() => ({
   directory: [],
   rsvpCounts: null,
   chain: [],
+  salesTotals: [],
   phase: "idle",
 }));
 

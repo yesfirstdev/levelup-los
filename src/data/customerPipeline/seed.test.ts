@@ -1,37 +1,40 @@
 import { describe, expect, it } from "vitest";
 import { localDate } from "@/lib/dates";
+import { isContact } from "@/stores/peopleStore";
 import { seedPeople } from "../seed";
-import { downlineIds } from "../access";
-import { chainOf, columnsFor, countReaches, monthBounds, monthOf } from "../pipeline/rules";
-import type { BoardDef } from "../pipeline/types";
+import { contactOwnerId, downlineIds } from "../access";
+import { countReaches, monthBounds, monthOf } from "../pipeline/rules";
 import { cardBand, customerReaches, isSaleBand } from "./rules";
 import { seedCustomerPipeline } from "./seed";
-import { CUSTOMER_BOARD, CUSTOMER_MILESTONES } from "./types";
+import { CUSTOMER_MILESTONES } from "./types";
 
 const people = seedPeople();
 const byId = new Map(people.map((p) => [p.id, p]));
 const data = seedCustomerPipeline(people);
-const entryIds = new Set(data.entries.map((e) => e.id));
+const contacts = people.filter(isContact);
 
 describe("customer pipeline seed", () => {
-  it("lists belong to apprentices and IBOs on Maria's team", () => {
+  it("unified contacts belong to apprentices and IBOs on Maria's team", () => {
     const maria = downlineIds(people, "1");
-    for (const e of data.entries) {
-      expect(["apprentice", "ibo"]).toContain(byId.get(e.ownerId)?.bizClass);
-      expect(maria.has(e.ownerId)).toBe(true);
+    for (const c of contacts) {
+      const owner = contactOwnerId(c);
+      expect(owner, c.id).toBeTruthy();
+      expect(["apprentice", "ibo"]).toContain(byId.get(owner!)?.bizClass);
+      expect(maria.has(owner!)).toBe(true);
     }
   });
 
-  it("Maria, Anita, Jamal and Tasha each have a list", () => {
+  it("Maria, Anita, Jamal and Tasha each have unified contacts", () => {
     for (const id of ["1", "2", "4", "700"]) {
       if (!byId.has(id)) continue;
-      expect(data.entries.filter((e) => e.ownerId === id).length).toBeGreaterThan(2);
+      expect(contacts.filter((c) => contactOwnerId(c) === id).length).toBeGreaterThan(2);
     }
   });
 
-  it("every card is an entry's, and ends where its last move went", () => {
+  it("every card points to a unified contact in people, and ends where its last move went", () => {
     for (const c of data.cards) {
-      expect(entryIds.has(c.entryId)).toBe(true);
+      const p = byId.get(c.entryId);
+      expect(p && isContact(p), c.entryId).toBe(true);
       const last = data.moves
         .filter((m) => m.entryId === c.entryId)
         .sort((a, b) => a.movedAt.localeCompare(b.movedAt))
@@ -41,27 +44,27 @@ describe("customer pipeline seed", () => {
     }
   });
 
-  it("names at First sale or On Ditto are existing customers of the list's owner (no new people)", () => {
+  it("cards at First sale or On Ditto are existing customer contacts owned by a team member", () => {
     for (const c of data.cards) {
-      const e = data.entries.find((x) => x.id === c.entryId)!;
       if (!isSaleBand(cardBand(c.column, data.steps))) continue;
-      const customer = byId.get(e.customerId ?? "");
+      const customer = byId.get(c.entryId);
       expect(customer?.bizClass).toBe("customer");
-      expect(customer?.ownerId).toBe(e.ownerId);
+      expect(contactOwnerId(customer!)).toBeTruthy();
     }
-    expect(people.filter((p) => p.ownerId === "4").map((p) => p.id)).toEqual(["c8"]);
+    expect(
+      people.filter((p) => p.bizClass === "customer" && contactOwnerId(p) === "4").map((p) => p.id),
+    ).toEqual(["c8"]);
   });
 
-  it("customers on Ditto have a date", () => {
+  it("customers on Ditto have a dittoSince date", () => {
     const onDitto = data.cards.filter((c) => c.column === "on_ditto");
     expect(onDitto.length).toBeGreaterThan(0);
     for (const c of onDitto) {
-      const e = data.entries.find((x) => x.id === c.entryId)!;
-      expect(byId.get(e.customerId!)?.dittoSince).toBeTruthy();
+      expect(byId.get(c.entryId)?.dittoSince).toBeTruthy();
     }
   });
 
-  it("no move is in the future, and moves are in order per name", () => {
+  it("no move is in the future, and moves are in order per contact", () => {
     const now = new Date().toISOString();
     expect(data.moves.filter((m) => m.movedAt > now)).toEqual([]);
   });

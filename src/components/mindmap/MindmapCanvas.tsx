@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { AddCustomerDialog, AddMemberDialog } from "./AddPersonDialogs";
 import { CustomerPanel } from "./CustomerPanel";
 import { NodeCard, type CardAction } from "./NodeCard";
+import { RadialPieMenu } from "./RadialPieMenu";
 import { NODE_H, NODE_W, V_GAP, layout } from "./layout";
 import type { Edge, PositionedNode, TreeNode } from "./types";
 import { rosterIdOf, useTreeStore, type NewMemberClass } from "./useTreeStore";
@@ -123,6 +124,8 @@ export function MindmapCanvas({ root, canAdd }: Props) {
 
   // ---- view (pan + zoom) ----
   const wrapRef = useRef<HTMLDivElement>(null);
+  const [pieNodeId, setPieNodeId] = useState<string | null>(null);
+  const [containerSize, setContainerSize] = useState({ width: 1024, height: 768 });
   const [view, setViewState] = useState<View>({ x: PAD, y: PAD, k: 1 });
   const viewRef = useRef(view);
   const setView = useCallback((v: View) => {
@@ -130,6 +133,19 @@ export function MindmapCanvas({ root, canAdd }: Props) {
     setViewState(v);
   }, []);
   const [dragging, setDragging] = useState(false);
+
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const update = () => {
+      setContainerSize({ width: el.clientWidth, height: el.clientHeight });
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const zoomAt = useCallback(
     (px: number, py: number, nextK: number) => {
@@ -142,6 +158,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
     [setView],
   );
   const zoomBy = (factor: number) => {
+    setPieNodeId(null);
     const el = wrapRef.current;
     if (!el) return;
     zoomAt(el.clientWidth / 2, el.clientHeight / 2, viewRef.current.k * factor);
@@ -151,6 +168,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
     setView({ x: w < 640 ? 16 : PAD, y: PAD, k: w < 640 ? 0.8 : 1 });
   }, [setView]);
   const fit = () => {
+    setPieNodeId(null);
     const el = wrapRef.current;
     if (!el) return;
     const w = el.clientWidth;
@@ -172,6 +190,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
     const onWheel = (e: WheelEvent) => {
       if ((e.target as HTMLElement).closest("[data-no-pan]")) return;
       e.preventDefault();
+      setPieNodeId(null);
       const rect = el.getBoundingClientRect();
       const dy = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
       const factor = Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0015));
@@ -195,6 +214,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
     gesture.current = { type: "pan", sx: pt.x, sy: pt.y, ox: v.x, oy: v.y, moved };
   };
   const startPinch = () => {
+    setPieNodeId(null);
     const [a, b] = [...pointers.current.values()];
     const v = viewRef.current;
     const mx = (a.x + b.x) / 2;
@@ -218,6 +238,9 @@ export function MindmapCanvas({ root, canAdd }: Props) {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (!inCanvas(e.target)) return;
     const t = e.target as HTMLElement;
+    if (!t.closest("[role=menu], [data-node-id]")) {
+      setPieNodeId(null);
+    }
     if (t.closest("button, a, input, [role=menuitem], [data-no-pan]")) return;
     const pt = local(e);
     pointers.current.set(e.pointerId, pt);
@@ -241,6 +264,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
         if (Math.hypot(dx, dy) < 5) return;
         g.moved = true;
         suppressClick.current = true;
+        setPieNodeId(null);
         setDragging(true);
         try {
           wrapRef.current?.setPointerCapture(e.pointerId);
@@ -340,10 +364,26 @@ export function MindmapCanvas({ root, canAdd }: Props) {
   );
   const closePanel = useCallback(() => openCustomerPanel(null), [openCustomerPanel]);
 
+  const handleSelectNode = useCallback(
+    (id: string) => {
+      select(id);
+      setPieNodeId((prev) => (prev === id ? null : id));
+    },
+    [select],
+  );
+
   const panelNode = customerPanelId ? nodeMap.get(customerPanelId) : undefined;
   const panelRoster = panelNode ? rosterFor(panelNode) : undefined;
   const panelCustomers = panelRoster ? (customersByOwner.get(panelRoster.id) ?? EMPTY) : EMPTY;
   const customerRoster = customerNode ? rosterFor(customerNode) : undefined;
+
+  const pieNode = pieNodeId
+    ? (nodeMap.get(pieNodeId) ?? laid.nodes.find((n) => n.person.id === pieNodeId))
+    : undefined;
+  const pieRoster = pieNode ? rosterFor(pieNode) : undefined;
+  const piePersonId = pieRoster?.id ?? pieNode?.person.id ?? pieNode?.id ?? "";
+  const pieStage = pieRoster ? effectiveBizClass(pieRoster) : "prospect";
+  const pieCanOpenPipelines = !!pieRoster && (pieStage === "apprentice" || pieStage === "ibo");
 
   const dots = 22 * view.k;
 
@@ -421,7 +461,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
               canToggleCustomers={!showAllCustomers}
               canAdd={canAdd}
               onToggle={toggle}
-              onSelect={select}
+              onSelect={handleSelectNode}
               onHover={setHoverId}
               onAction={onAction}
               onToggleCustomers={toggleCustomers}
@@ -448,9 +488,41 @@ export function MindmapCanvas({ root, canAdd }: Props) {
         )}
       </div>
 
+      {pieNode ? (
+        <RadialPieMenu
+          personId={piePersonId}
+          personName={pieNode.person.name}
+          anchorX={view.x + (pieNode.x + NODE_W / 2) * view.k}
+          anchorY={view.y + (pieNode.y + NODE_H / 2) * view.k}
+          containerWidth={containerSize.width}
+          containerHeight={containerSize.height}
+          canOpenPipelines={pieCanOpenPipelines}
+          onClose={() => setPieNodeId(null)}
+          onAction={(action) => {
+            setPieNodeId(null);
+            if (action === "profile") {
+              void navigate({
+                to: "/people/$id",
+                params: { id: piePersonId },
+              });
+            } else if (action === "customer") {
+              void navigate({
+                to: "/pipeline",
+                search: { board: "customer", person: piePersonId },
+              });
+            } else {
+              void navigate({
+                to: "/pipeline",
+                search: { board: "recruiting", person: piePersonId },
+              });
+            }
+          }}
+        />
+      ) : null}
+
       {/* Stage legend (desktop) */}
       <div
-        className="pointer-events-none absolute bottom-4 left-4 hidden items-center gap-3.5 rounded-lg border border-line bg-surface/90 px-3 py-1.5 text-[11.5px] text-muted-foreground backdrop-blur lg:flex"
+        className="glass glass-reading pointer-events-none absolute bottom-4 left-4 hidden items-center gap-3.5 rounded-lg border border-line bg-surface px-3 py-1.5 text-[11.5px] text-muted-foreground lg:flex"
         aria-hidden="true"
       >
         {(["ibo", "apprentice", "prospect"] as const).map((s) => (
@@ -470,7 +542,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
         data-no-pan
         role="toolbar"
         aria-label="Zoom"
-        className="absolute bottom-14 right-3 flex items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5 shadow-sm lg:bottom-4 lg:right-4"
+        className="glass glass-reading absolute bottom-14 right-3 flex items-center gap-0.5 rounded-lg border border-line bg-surface p-0.5 shadow-sm lg:bottom-4 lg:right-4"
       >
         <ZoomButton label="Zoom out" onClick={() => zoomBy(1 / 1.2)} disabled={view.k <= MIN_K}>
           <Minus className="size-4" aria-hidden="true" />
@@ -478,6 +550,7 @@ export function MindmapCanvas({ root, canAdd }: Props) {
         <button
           type="button"
           onClick={() => {
+            setPieNodeId(null);
             const el = wrapRef.current;
             if (el) zoomAt(el.clientWidth / 2, el.clientHeight / 2, 1);
           }}

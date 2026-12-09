@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { sensitive } from "@/lib/sensitive";
 import {
   lengthLabel,
   sendMessage,
@@ -168,6 +169,7 @@ export function ShareToChatDialog({
         )}
       </ul>
       <Textarea
+        {...sensitive("message")}
         rows={2}
         value={note}
         onChange={(e) => setNote(e.target.value)}

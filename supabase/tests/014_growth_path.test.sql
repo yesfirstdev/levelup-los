@@ -9,7 +9,7 @@
 -- crossline of Anita's team; Beau (20) is a candidate.
 begin;
 create extension if not exists pgtap with schema extensions;
-select plan(41);
+select plan(45);
 
 create function pg_temp.login(p_person text) returns void language plpgsql as $$
 declare
@@ -71,13 +71,31 @@ select pg_temp.logout();
 select pg_temp.login('2');
 select ok(exists (select 1 from public.sales where id = 'sg1'),
   'Anita reads the sale that counts toward Tasha (her downline)');
-select is((select count(*)::int from public.people where id = 'c11'), 0,
-  'but not Tasha''s customer');
+select is((select count(*)::int from public.people where id = 'c11'), 1,
+  'and sees Tasha''s customer by default');
 select ok(exists (select 1 from public.sales where id = 'sg8'), 'and a downline''s personal order');
+select pg_temp.login('700');
+insert into public.upline_privacy (workspace_id, person_id, contacts_access, sales_access)
+  values ('w1', '700', 'view', 'detailed');
+select pg_temp.login('2');
+select is((select count(*)::int from public.people where id = 'c11'), 1,
+  'with contacts_access=view Anita still sees Tasha''s customer');
 select is(pg_temp.affected($$update public.sales set pv = 1 where id = 'sg1'$$), 0,
-  'she can''t edit a sale of a customer she can''t see');
+  'she can''t edit a sale when contacts_access is view-only');
 select is(pg_temp.affected($$delete from public.sales where id = 'sg1'$$), 0,
   'or delete it');
+select pg_temp.login('700');
+update public.upline_privacy set contacts_access = 'private' where person_id = '700';
+select pg_temp.login('2');
+select is((select count(*)::int from public.people where id = 'c11'), 0,
+  'with contacts_access=private Anita does not see Tasha''s customer');
+select is((select count(*)::int from public.sales where id = 'sg1'), 0,
+  'nor the customer''s granular sale row');
+select ok(exists (select 1 from public.downline_monthly_sales_totals() where person_id = '700'),
+  'but downline_monthly_sales_totals still includes Tasha''s totals');
+select pg_temp.logout();
+delete from public.upline_privacy where person_id = '700';
+select pg_temp.login('2');
 select is(pg_temp.affected($$insert into public.sales (id, customer_id, product, pv) values ('t-sale-3', '4', 'Jamal''s order', 30)$$), 1,
   'an upline can log a downline''s personal order');
 select is((select person_id from public.sales where id = 't-sale-3'), '4', 'it counts toward them');

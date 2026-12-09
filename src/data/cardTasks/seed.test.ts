@@ -66,10 +66,14 @@ describe("the card tasks demo seed", () => {
     const cards = new Map<string, { ownerId: string; name: string; customerId?: string | null }>();
     for (const c of pipeline.cards) {
       const p = people.find((x) => x.id === c.personId);
-      if (p?.sponsorId) cards.set(`recruiting:${p.id}`, { ownerId: p.sponsorId, name: p.name });
+      const ownerId = p?.ownerId ?? p?.sponsorId;
+      if (p && ownerId) cards.set(`recruiting:${p.id}`, { ownerId, name: p.name });
     }
-    for (const e of lists.entries)
-      cards.set(`customer:${e.id}`, { ownerId: e.ownerId, name: e.name });
+    for (const c of lists.cards) {
+      const p = people.find((x) => x.id === c.entryId);
+      const ownerId = p?.ownerId ?? p?.sponsorId;
+      if (p && ownerId) cards.set(`customer:${p.id}`, { ownerId, name: p.name });
+    }
     for (const me of ["1", "2", "4", "700"]) {
       const due = dueTasksFor(data.tasks, me, cards, { now: NOW, timeZone: "UTC" }).filter(
         (t) => cards.get(`${t.board}:${t.cardId}`)?.ownerId === me,

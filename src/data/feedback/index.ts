@@ -8,27 +8,114 @@
  * - `useFeedbackReports()`, `setFeedbackStatus()` and `useFeedbackImageUrl()` are
  *   the admin page's (Settings > Feedback).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { brand } from "@/brand/brand";
 import { IS_SUPABASE } from "@/lib/config";
 import { supabase } from "@/lib/supabase";
-import { useSessionStore } from "@/stores/sessionStore";
-import { buildFeedbackContext, nextStatus, pageLabel, safeSearch } from "./rules";
-import { listRemoteReports, remoteImageUrl, sendRemoteReport, setRemoteStatus } from "./remote";
-import { listLocalReports, loadLocalImage, saveLocalReport, setLocalStatus } from "./localStore";
+import { DEMO_USERS, useSessionStore } from "@/stores/sessionStore";
+import { useChatStore } from "@/data/chat/store";
+import {
+  buildFeedbackContext,
+  feedbackMessageError,
+  feedbackOutcomeNotificationTitle,
+  feedbackReasonError,
+  feedbackReplyError,
+  feedbackStatusLabel,
+  feedbackStatusTone,
+  FEEDBACK_STATUSES,
+  filterFeedbackReports,
+  inboxOrder,
+  nextStatus,
+  pageLabel,
+  safeSearch,
+} from "./rules";
+import {
+  listRemoteReports,
+  remoteImageUrl,
+  sendRemoteReply,
+  sendRemoteReport,
+  setRemoteOutcome,
+} from "./remote";
+import {
+  addLocalReply,
+  listLocalReports,
+  loadLocalImage,
+  saveLocalReport,
+  setLocalOutcome,
+} from "./localStore";
 import {
   FEEDBACK_LIST_LIMIT,
   type FeedbackContext,
+  type FeedbackReply,
   type FeedbackReport,
   type FeedbackStatus,
 } from "./types";
 
 export * from "./types";
-export { feedbackMessageError, nextStatus } from "./rules";
+export {
+  FEEDBACK_STATUSES,
+  feedbackMessageError,
+  feedbackOutcomeNotificationTitle,
+  feedbackReasonError,
+  feedbackReplyError,
+  feedbackStatusLabel,
+  feedbackStatusTone,
+  filterFeedbackReports,
+  inboxOrder,
+  nextStatus,
+};
 export { captureSnapshot } from "./capture";
 
 /** True in the demo: reports stay in this browser because there is no server. */
 export const FEEDBACK_LOCAL_ONLY = !IS_SUPABASE;
+
+// Lightweight change bus so open feedback views and Inbox summaries refresh after mutations
+// or incoming realtime feedback notifications.
+const listeners = new Set<() => void>();
+
+export function notifyFeedbackChanged(): void {
+  listeners.forEach((fn) => fn());
+}
+
+function useFeedbackTick(): number {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick((t) => t + 1);
+    listeners.add(bump);
+    return () => {
+      listeners.delete(bump);
+    };
+  }, []);
+  return tick;
+}
+
+/** Browser-demo mirror of `public.notify()` for feedback outcomes & replies. */
+function pushLocalNotification(input: {
+  recipientId: string | null;
+  type: "feedback_reply" | "feedback_outcome";
+  actorId: string;
+  feedbackId: string;
+  createdAt: string;
+}): void {
+  if (!input.recipientId || input.recipientId === input.actorId) return;
+  useChatStore.setState((s) => ({
+    ...s,
+    notifications: [
+      {
+        id: `n-${crypto.randomUUID()}`,
+        recipientId: input.recipientId!,
+        type: input.type,
+        actorId: input.actorId,
+        conversationId: null,
+        messageId: null,
+        refId: input.feedbackId,
+        createdAt: input.createdAt,
+        readAt: null,
+      },
+      ...s.notifications,
+    ],
+  }));
+}
 
 /**
  * Where the person is and what they use, read when they press Feedback.
@@ -68,6 +155,7 @@ export async function sendFeedback(input: {
     const workspaceId = session.account?.workspaceId;
     if (!supabase || !workspaceId) throw new Error("Not connected.");
     await sendRemoteReport(supabase, { ...input, workspaceId });
+    notifyFeedbackChanged();
     return;
   }
   await saveLocalReport(
@@ -79,22 +167,42 @@ export async function sendFeedback(input: {
       context: input.context,
       screenshotPath: null,
       status: "new",
+      outcomeReason: null,
+      outcomeBy: null,
+      outcomeAt: null,
+      needsAdminReply: false,
+      lastReplyAt: null,
       createdAt: new Date().toISOString(),
+      replies: [],
     },
     input.image,
   );
+  notifyFeedbackChanged();
 }
 
-async function loadReports(): Promise<FeedbackReport[]> {
+async function loadReports(opts?: { mineOnly?: boolean }): Promise<FeedbackReport[]> {
+  const user = useSessionStore.getState().user;
+  if (!user) return [];
   if (IS_SUPABASE) {
     if (!supabase) return [];
-    return listRemoteReports(supabase, FEEDBACK_LIST_LIMIT);
+    return listRemoteReports(supabase, FEEDBACK_LIST_LIMIT, {
+      mineOnly: opts?.mineOnly,
+      personId: user.personId,
+    });
   }
-  return listLocalReports(FEEDBACK_LIST_LIMIT);
+  return listLocalReports(FEEDBACK_LIST_LIMIT, {
+    isAdmin: !!user.admin,
+    personId: user.personId,
+    mineOnly: opts?.mineOnly,
+  });
 }
 
-/** The newest reports for the admin page (loaded once; `reload` after a change). */
-export function useFeedbackReports(enabled: boolean) {
+/** Reports this user may read (all reports for admins, or only their own when non-admin / mineOnly). */
+export function useFeedbackReports(enabled: boolean, opts?: { mineOnly?: boolean }) {
+  const mineOnly = !!opts?.mineOnly;
+  const userId = useSessionStore((s) => s.user?.personId ?? "");
+  const isAdmin = useSessionStore((s) => !!s.user?.admin);
+  const tick = useFeedbackTick();
   const [state, setState] = useState<{
     reports: FeedbackReport[];
     loading: boolean;
@@ -102,7 +210,7 @@ export function useFeedbackReports(enabled: boolean) {
   }>({ reports: [], loading: enabled, error: null });
   const reload = useCallback(async () => {
     try {
-      setState({ reports: await loadReports(), loading: false, error: null });
+      setState({ reports: await loadReports({ mineOnly }), loading: false, error: null });
     } catch (e) {
       setState((s) => ({
         ...s,
@@ -110,21 +218,102 @@ export function useFeedbackReports(enabled: boolean) {
         error: e instanceof Error ? e.message : "Couldn't load the reports.",
       }));
     }
-  }, []);
+  }, [mineOnly]);
   useEffect(() => {
-    if (enabled) void reload();
-  }, [enabled, reload]);
+    if (enabled && userId) void reload();
+  }, [enabled, userId, isAdmin, tick, reload]);
   return { ...state, reload };
 }
 
-/** Mark a report Done, or reopen it. */
-export async function setFeedbackStatus(id: string, status: FeedbackStatus): Promise<void> {
+/** Map of feedback id -> report, loaded on demand when Inbox shows feedback notifications. */
+export function useFeedbackIndex(enabled: boolean): Map<string, FeedbackReport> {
+  const { reports } = useFeedbackReports(enabled);
+  return useMemo(() => new Map(reports.map((r) => [r.id, r])), [reports]);
+}
+
+/** Set a feedback item's status / outcome and optional reason (app admins only). */
+export async function setFeedbackOutcome(
+  id: string,
+  status: FeedbackStatus,
+  outcomeReason?: string | null,
+): Promise<void> {
+  const reasonErr = feedbackReasonError(outcomeReason ?? "");
+  if (reasonErr) throw new Error(reasonErr);
+  const user = useSessionStore.getState().user;
+  if (!user) throw new Error("Sign in first.");
   if (IS_SUPABASE) {
     if (!supabase) throw new Error("Not connected.");
-    await setRemoteStatus(supabase, id, status);
+    await setRemoteOutcome(supabase, id, status, outcomeReason);
+    notifyFeedbackChanged();
     return;
   }
-  setLocalStatus(id, status);
+  if (!user.admin) throw new Error("You can't change this report.");
+  const updated = setLocalOutcome(id, status, outcomeReason ?? null, user.personId);
+  if (!updated) throw new Error("Report not found.");
+  if (status !== "new") {
+    pushLocalNotification({
+      recipientId: updated.senderId,
+      type: "feedback_outcome",
+      actorId: user.personId,
+      feedbackId: updated.id,
+      createdAt: updated.outcomeAt ?? new Date().toISOString(),
+    });
+  }
+  notifyFeedbackChanged();
+}
+
+/** Mark a report Done, or reopen it (kept for backward compatibility). */
+export async function setFeedbackStatus(id: string, status: FeedbackStatus): Promise<void> {
+  await setFeedbackOutcome(id, status, null);
+}
+
+/** Post a reply in a feedback thread (sender or app admin). */
+export async function sendFeedbackReply(feedbackId: string, body: string): Promise<FeedbackReply> {
+  const err = feedbackReplyError(body);
+  if (err) throw new Error(err);
+  const user = useSessionStore.getState().user;
+  if (!user) throw new Error("Sign in first.");
+  if (IS_SUPABASE) {
+    if (!supabase) throw new Error("Not connected.");
+    const reply = await sendRemoteReply(supabase, { feedbackId, body });
+    notifyFeedbackChanged();
+    return reply;
+  }
+  const now = new Date().toISOString();
+  const reply: FeedbackReply = {
+    id: crypto.randomUUID(),
+    feedbackId,
+    authorId: user.personId,
+    authorName: user.name,
+    isAdmin: !!user.admin,
+    body: body.trim(),
+    createdAt: now,
+  };
+  const added = addLocalReply(feedbackId, reply);
+  if (!added) throw new Error("Report not found.");
+  if (reply.isAdmin) {
+    pushLocalNotification({
+      recipientId: added.report.senderId,
+      type: "feedback_reply",
+      actorId: user.personId,
+      feedbackId,
+      createdAt: now,
+    });
+  } else {
+    for (const u of DEMO_USERS) {
+      if (u.admin) {
+        pushLocalNotification({
+          recipientId: u.personId,
+          type: "feedback_reply",
+          actorId: user.personId,
+          feedbackId,
+          createdAt: now,
+        });
+      }
+    }
+  }
+  notifyFeedbackChanged();
+  return reply;
 }
 
 /** A URL for a report's snapshot: undefined while loading, null when there is none. */

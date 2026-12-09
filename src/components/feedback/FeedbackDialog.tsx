@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ImageOff } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -18,7 +19,9 @@ import {
   FEEDBACK_MAX_LENGTH,
   feedbackMessageError,
   sendFeedback,
+  useCurrentUser,
 } from "@/data";
+import { sensitive } from "@/lib/sensitive";
 import { closeFeedback, useFeedbackFlow } from "./feedbackFlow";
 
 /** The one feedback dialog (rendered by the shell). Opens after the snapshot is taken. */
@@ -36,8 +39,16 @@ export function FeedbackDialog() {
 
 /** A preview URL for the snapshot blob, revoked when it goes away. */
 function usePreviewUrl(blob: Blob | null): string | null {
-  const url = useMemo(() => (blob ? URL.createObjectURL(blob) : null), [blob]);
-  useEffect(() => () => (url ? URL.revokeObjectURL(url) : undefined), [url]);
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!blob) {
+      setUrl(null);
+      return;
+    }
+    const next = URL.createObjectURL(blob);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [blob]);
   return url;
 }
 
@@ -50,6 +61,7 @@ function FeedbackForm({
   context: Parameters<typeof sendFeedback>[0]["context"];
   snapshot: Blob | null;
 }) {
+  const admin = !!useCurrentUser().admin;
   const [message, setMessage] = useState("");
   const [image, setImage] = useState<Blob | null>(snapshot);
   const [sending, setSending] = useState(false);
@@ -70,9 +82,10 @@ function FeedbackForm({
       closeFeedback();
       if (FEEDBACK_LOCAL_ONLY)
         toast.success("Saved in this browser only", {
-          description: "This demo has no server, so nobody else will see your feedback.",
+          description:
+            "Sent to the app team — if we reply, it'll appear in your Inbox. (This demo has no server, so nobody else sees it.)",
         });
-      else toast.success("Thanks, your feedback was sent");
+      else toast.success("Sent to the app team — if we reply, it'll appear in your Inbox.");
     } catch (e) {
       setError(e instanceof Error && e.message ? e.message : "Couldn't send your feedback.");
       setSending(false);
@@ -87,7 +100,18 @@ function FeedbackForm({
     >
       <DialogHeader>
         <DialogTitle>Send feedback</DialogTitle>
-        <DialogDescription>Tell us what you would like changed.</DialogDescription>
+        <DialogDescription className="flex flex-wrap items-center justify-between gap-2">
+          <span>Tell us what you would like changed.</span>
+          {admin && (
+            <Link
+              to="/settings/feedback"
+              onClick={closeFeedback}
+              className="text-xs font-semibold text-primary-ink underline-offset-2 hover:underline"
+            >
+              Feedback inbox
+            </Link>
+          )}
+        </DialogDescription>
       </DialogHeader>
       <form
         className="grid gap-4"
@@ -100,6 +124,7 @@ function FeedbackForm({
           <Label htmlFor="feedback-message">What would you like changed?</Label>
           <Textarea
             id="feedback-message"
+            {...sensitive("message")}
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             onBlur={() => setTouched(true)}
@@ -156,7 +181,7 @@ function FeedbackForm({
         <p className="text-xs text-muted-foreground">
           {FEEDBACK_LOCAL_ONLY
             ? "This demo has no server. Your report is saved in this browser only, and the admin login here can read it."
-            : "Your name, message and screenshot go to the app's admins. Nobody else sees them."}
+            : "Your name, message and screenshot go to the app team. Nobody else sees them."}
         </p>
 
         {error && (

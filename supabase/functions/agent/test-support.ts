@@ -1,8 +1,27 @@
 /** A fake AgentDb for the unit tests (not imported by the function itself). */
 import { sha256Hex } from "./crypto.ts";
-import { DbError, type AgentDb, type Access, type Connection, type Redeemed } from "./db.ts";
+import {
+  DbError,
+  type AgentDb,
+  type Access,
+  type Connection,
+  type OAuthClient,
+  type OAuthIssued,
+  type Redeemed,
+} from "./db.ts";
 
 export const WORKSPACE = "Test Team";
+
+export interface FakeOAuthCode {
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  resource: string | null;
+  access: Access;
+  used: boolean;
+  expired: boolean;
+  allowed: boolean;
+}
 
 export class FakeDb implements AgentDb {
   /** code hash -> state */
@@ -11,7 +30,21 @@ export class FakeDb implements AgentDb {
     { access: Access; used: boolean; expired: boolean; allowed: boolean }
   >();
   /** key hash -> connection */
-  connections = new Map<string, Connection & { revoked: boolean }>();
+  connections = new Map<
+    string,
+    Connection & {
+      revoked: boolean;
+      expiresAt: string | null;
+      refreshHash: string | null;
+      oauthClientId: string | null;
+      allowed: boolean;
+    }
+  >();
+  /** client_id -> OAuthClient */
+  oauthClients = new Map<string, OAuthClient & { ipHash: string }>();
+  /** code hash -> FakeOAuthCode */
+  oauthCodes = new Map<string, FakeOAuthCode>();
+  registerThrottle = false;
   failures: string[] = [];
   blockAfter = 8;
   lookups = 0;
@@ -35,10 +68,30 @@ export class FakeDb implements AgentDb {
       ...over,
     });
   }
+  async addOAuthCode(
+    code: string,
+    data: Omit<FakeOAuthCode, "used" | "expired" | "allowed"> &
+      Partial<Pick<FakeOAuthCode, "used" | "expired" | "allowed">>,
+  ) {
+    this.oauthCodes.set(await sha256Hex(code), {
+      used: false,
+      expired: false,
+      allowed: true,
+      ...data,
+    });
+  }
   async addConnection(
     key: string,
     access: Access = "write",
-    over: Partial<Connection & { revoked: boolean }> = {},
+    over: Partial<
+      Connection & {
+        revoked: boolean;
+        expiresAt: string | null;
+        refreshHash: string | null;
+        oauthClientId: string | null;
+        allowed: boolean;
+      }
+    > = {},
   ) {
     const c = {
       id: `00000000-0000-4000-8000-00000000c0${this.nextConnection++}`,
@@ -49,6 +102,10 @@ export class FakeDb implements AgentDb {
       label: "Dot",
       access,
       revoked: false,
+      expiresAt: null,
+      refreshHash: null,
+      oauthClientId: null,
+      allowed: true,
       ...over,
     };
     this.connections.set(await sha256Hex(key), c);
@@ -58,7 +115,9 @@ export class FakeDb implements AgentDb {
   async lookupConnection(keyHash: string) {
     this.lookups++;
     const c = this.connections.get(keyHash);
-    return c && !c.revoked ? c : null;
+    if (!c || c.revoked) return null;
+    if (c.expiresAt && Date.parse(c.expiresAt) <= Date.now()) return null;
+    return c;
   }
   async redeemPairing(codeHash: string, keyHash: string, label: string): Promise<Redeemed | null> {
     this.redeems++;
@@ -75,6 +134,10 @@ export class FakeDb implements AgentDb {
       label,
       access: p.access,
       revoked: false,
+      expiresAt: null,
+      refreshHash: null,
+      oauthClientId: null,
+      allowed: true,
     });
     return {
       connectionId: id,
@@ -89,6 +152,99 @@ export class FakeDb implements AgentDb {
   }
   async pairFailed(ipHash: string) {
     this.failures.push(ipHash);
+  }
+  async registerOAuthClient(
+    clientId: string,
+    clientName: string,
+    redirectUris: string[],
+    ipHash: string,
+  ): Promise<OAuthClient> {
+    if (this.registerThrottle) throw new DbError("54000", "Too many client registrations");
+    const c: OAuthClient = {
+      clientId,
+      clientName,
+      redirectUris,
+      createdAt: "2026-11-18T00:00:00Z",
+    };
+    this.oauthClients.set(clientId, { ...c, ipHash });
+    return c;
+  }
+  async redeemOAuthCode(input: {
+    codeHash: string;
+    clientId: string;
+    redirectUri: string;
+    codeChallenge: string;
+    resource: string | null;
+    keyHash: string;
+    refreshHash: string;
+    expiresAt: string;
+  }): Promise<OAuthIssued | null> {
+    const code = this.oauthCodes.get(input.codeHash);
+    if (!code || code.used || code.expired || !code.allowed) return null;
+    if (
+      code.clientId !== input.clientId ||
+      code.redirectUri !== input.redirectUri ||
+      code.codeChallenge !== input.codeChallenge
+    ) {
+      return null;
+    }
+    const norm = (s: string | null) => (s ? s.trim().replace(/\/+$/, "") : null);
+    if (
+      norm(code.resource) &&
+      norm(input.resource) &&
+      norm(code.resource) !== norm(input.resource)
+    ) {
+      return null;
+    }
+    const client = this.oauthClients.get(code.clientId);
+    if (!client) return null;
+    code.used = true;
+    const id = `00000000-0000-4000-8000-00000000c0${this.nextConnection++}`;
+    this.connections.set(input.keyHash, {
+      id,
+      userId: "u",
+      personId: "p1",
+      workspaceId: "w1",
+      workspaceName: WORKSPACE,
+      label: client.clientName,
+      access: code.access,
+      revoked: false,
+      expiresAt: input.expiresAt,
+      refreshHash: input.refreshHash,
+      oauthClientId: client.clientId,
+      allowed: true,
+    });
+    return { connectionId: id, access: code.access, expiresAt: input.expiresAt };
+  }
+  async refreshOAuthConnection(input: {
+    refreshHash: string;
+    clientId: string | null;
+    newKeyHash: string;
+    newRefreshHash: string;
+    expiresAt: string;
+  }): Promise<OAuthIssued | null> {
+    for (const [oldKeyHash, c] of this.connections.entries()) {
+      if (c.refreshHash === input.refreshHash && !c.revoked && c.oauthClientId) {
+        if (input.clientId && c.oauthClientId !== input.clientId) return null;
+        if (!c.allowed) return null;
+        this.connections.delete(oldKeyHash);
+        c.refreshHash = input.newRefreshHash;
+        c.expiresAt = input.expiresAt;
+        this.connections.set(input.newKeyHash, c);
+        return { connectionId: c.id, access: c.access, expiresAt: input.expiresAt };
+      }
+    }
+    return null;
+  }
+  async revokeOAuthToken(tokenHash: string, clientId: string | null): Promise<boolean> {
+    for (const [keyHash, c] of this.connections.entries()) {
+      if ((keyHash === tokenHash || c.refreshHash === tokenHash) && !c.revoked) {
+        if (clientId && c.oauthClientId !== clientId) continue;
+        c.revoked = true;
+        return true;
+      }
+    }
+    return false;
   }
   async callTool(conn: Connection, sql: string, params: unknown[]) {
     this.toolCalls.push({ conn, sql, params });

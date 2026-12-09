@@ -118,8 +118,8 @@ select is((select count(*)::int from pg_class c join pg_namespace n on n.oid = c
 select ok(has_schema_privilege('agent_connector', 'agent_private', 'usage'), 'it may use the private schema');
 select is((select array_agg(p.proname::text order by p.proname) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'agent_private' and has_function_privilege('agent_connector', p.oid, 'execute')),
-  array['connector_lookup', 'connector_pair_blocked', 'connector_pair_failed', 'connector_redeem', 'connector_refusal'],
-  'the functions in agent_private it may execute are exactly the five it needs');
+  array['connector_lookup', 'connector_oauth_redeem', 'connector_oauth_refresh', 'connector_oauth_register', 'connector_oauth_revoke', 'connector_pair_blocked', 'connector_pair_failed', 'connector_redeem', 'connector_refusal'],
+  'the functions in agent_private it may execute are exactly the nine it needs');
 select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'agent_private' and p.proname like 'connector\_%'
               and (not p.prosecdef or p.proconfig is null or not ('search_path=""' = any (p.proconfig)))), 0,
@@ -134,11 +134,11 @@ select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.
   'every SECURITY DEFINER function in agent_private has an empty search_path');
 select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace
             where n.nspname = 'public' and p.prosecdef
-              and p.proname in ('my_agent_access', 'create_agent_pairing', 'revoke_agent_connection', 'purge_agent_housekeeping')
+              and p.proname in ('my_agent_access', 'create_agent_pairing', 'revoke_agent_connection', 'get_agent_oauth_client', 'create_agent_oauth_code', 'purge_agent_housekeeping')
               and (p.proconfig is null or not ('search_path=""' = any (p.proconfig)))), 0,
   'the new SECURITY DEFINER functions in public have an empty search_path too');
 select is((select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-            where n.nspname = 'public' and p.proname in ('my_agent_access', 'create_agent_pairing', 'revoke_agent_connection')
+            where n.nspname = 'public' and p.proname in ('my_agent_access', 'create_agent_pairing', 'revoke_agent_connection', 'get_agent_oauth_client', 'create_agent_oauth_code')
               and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('service_role', p.oid, 'execute')
                    or not has_function_privilege('authenticated', p.oid, 'execute'))), 0,
   'the app''s functions are executable by signed-in people only');

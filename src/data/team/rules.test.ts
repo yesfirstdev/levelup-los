@@ -28,7 +28,7 @@ describe("deputies", () => {
     expect(deputyError(people, [], maria, "2")).toBeNull();
     expect(deputyError(people, [], { personId: "2", role: "ibo" }, "4")).toMatch(/Only leaders/);
     expect(deputyError(people, [], maria, "1")).toMatch(/own deputy/);
-    expect(deputyError(people, [], maria, "5")).toMatch(/registered/); // Linh, a prospect
+    expect(deputyError(people, [], maria, "5")).toMatch(/on your team/); // Linh, a prospect (Contact tier)
     expect(deputyError(people, [], maria, "c1")).toMatch(/on your team/); // a customer
     expect(deputyError(people, deputies, maria, "6")).toMatch(/already/);
   });
@@ -59,11 +59,22 @@ describe("a deputy's visibility (mirror of visible_person_ids)", () => {
       expect(ids.has(p.id)).toBe(true);
   });
 
-  it("never includes the leader's or anyone else's customers (customers stay private)", () => {
+  it("includes leader and downline contacts by default unless upline_privacy sets them private", () => {
     const ids = visibleIdSet(people, marcus);
-    expect(ids.has("c1")).toBe(false); // Maria's customer
-    expect(ids.has("c7")).toBe(false); // David's customer
-    expect(visibleCustomers(people, marcus)).toEqual([]); // Marcus has none
+    expect(ids.has("c1")).toBe(true); // Maria's customer (open by default)
+    expect(ids.has("c7")).toBe(true); // David's customer (open by default)
+
+    const withPrivacy = visibleIdSet(
+      people,
+      marcus,
+      new Map([
+        ["1", { contactsAccess: "private", recruitingAccess: "private" }],
+        ["3", { contactsAccess: "private", recruitingAccess: "private" }],
+      ]),
+    );
+    expect(withPrivacy.has("c1")).toBe(false);
+    expect(withPrivacy.has("c7")).toBe(false);
+    expect(visibleCustomers(people, marcusAlone)).toEqual([]); // Marcus alone has none
     expect(visibleIdSet(people, david).has("c7")).toBe(true);
   });
 

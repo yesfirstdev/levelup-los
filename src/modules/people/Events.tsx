@@ -324,7 +324,12 @@ export function EventsCard({
           <EmptyState
             icon={<CalendarPlus />}
             title="Not on any events yet"
-            body={`Add ${firstName(person.name)} to an event to track tickets and attendance.`}
+            body={
+              <>
+                Add <Sensitive kind="name">{firstName(person.name)}</Sensitive> to an event to track
+                tickets and attendance.
+              </>
+            }
           />
         ) : (
           <div>
@@ -530,9 +535,12 @@ export function EventsTab({ person, canEdit }: { person: CrmPerson; canEdit: boo
           <EmptyState
             title="No upcoming events"
             body={
-              canEdit && upcomingUnassigned.length
-                ? `Assign ${firstName(person.name)} to one of the ${upcomingUnassigned.length} upcoming events below.`
-                : undefined
+              canEdit && upcomingUnassigned.length ? (
+                <>
+                  Assign <Sensitive kind="name">{firstName(person.name)}</Sensitive> to one of the{" "}
+                  {upcomingUnassigned.length} upcoming events below.
+                </>
+              ) : undefined
             }
           />
         )}
@@ -691,7 +699,9 @@ function AssignEventDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[85dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-card sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>Assign {firstName(person.name)} to an event</DialogTitle>
+          <DialogTitle>
+            Assign <Sensitive kind="name">{firstName(person.name)}</Sensitive> to an event
+          </DialogTitle>
           <DialogDescription>
             They'll show up on the event's list so you can track their ticket.
           </DialogDescription>

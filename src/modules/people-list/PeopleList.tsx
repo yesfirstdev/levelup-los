@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
-import { Contact, Download, Info, ListChecks, Plus, SearchX, UserPlus, Users } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "@tanstack/react-router";
+import { Archive, Contact, Download, Info, ListChecks, Plus, SearchX, Users } from "lucide-react";
 import { EmptyState, PageHeader, SectionCard, useIsDesktop } from "@/components/brand";
 import { Button } from "@/components/ui/button";
-import { useCurrentUser } from "@/data";
+import { useCurrentUser, useUnlocks } from "@/data";
 import { cn } from "@/lib/utils";
 import { AddPersonDialog } from "./AddPersonDialog";
 import { BulkBar } from "./BulkBar";
@@ -38,8 +39,8 @@ const PAGE =
   "mx-auto grid w-full max-w-[1400px] content-start gap-4 px-4 py-5 lg:px-[26px] lg:py-[22px]";
 
 /**
- * The People page for leaders, IBOs and apprentices. Filters live in the URL
- * (`search`); the selection for bulk actions is local.
+ * The People page: Contacts (unified contacts, prospects, customers, and Archived view)
+ * and Team (IBOs). New apprentices without a sponsored downline get Contacts-only.
  */
 export function PeopleList({
   search,
@@ -49,39 +50,82 @@ export function PeopleList({
   onSearch: (next: PeopleSearch) => void;
 }) {
   const user = useCurrentUser();
+  const canSeeTeam = useUnlocks().can.team;
   const desktop = useIsDesktop();
-  const rows = usePeopleRows();
+  const { rows, customerStatusOptions, recruitingColumnOptions } = usePeopleRows();
+  const router = useRouter();
+  const preloadedProfile = useRef(false);
 
-  const { segment, filters } = useMemo(() => filtersFromSearch(search), [search]);
+  const { segment: parsedSegment, filters: parsedFilters } = useMemo(
+    () => filtersFromSearch(search),
+    [search],
+  );
+  const segment: Segment = canSeeTeam ? parsedSegment : "contacts";
+  const filters: Filters = useMemo(
+    () =>
+      canSeeTeam || parsedSegment === "contacts"
+        ? parsedFilters
+        : { ...parsedFilters, stages: [], sort: "name" },
+    [canSeeTeam, parsedSegment, parsedFilters],
+  );
+
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [selecting, setSelecting] = useState(false);
-  const [add, setAdd] = useState<{ open: boolean; path: "business" | "customer"; key: number }>({
+  const [add, setAdd] = useState<{ open: boolean; path: "contact" | "team"; key: number }>({
     open: false,
-    path: "business",
+    path: "contact",
     key: 0,
   });
 
   const setFilters = (patch: Partial<Filters>) =>
     onSearch(searchFromFilters(segment, { ...filters, ...patch }));
   const changeSegment = (s: Segment) => {
-    if (s === segment) return;
+    if (!canSeeTeam || s === segment) return;
     setSelected(new Set());
     onSearch(
       searchFromFilters(s, {
         ...filters,
+        scope: "team",
         stages: [],
+        tiers: [],
+        ratings: [],
+        customerStatus: null,
+        recruitingStatus: null,
+        minLtv: null,
+        minMonthly: null,
+        archived: false,
         locations: [],
         sort: SORT_OPTIONS[s].some((o) => o.value === filters.sort) ? filters.sort : "name",
       }),
     );
   };
   const clearFilters = () =>
-    onSearch(searchFromFilters(segment, { ...DEFAULT_FILTERS, sort: filters.sort }));
+    onSearch(
+      searchFromFilters(segment, {
+        ...DEFAULT_FILTERS,
+        scope: filters.scope,
+        archived: filters.archived,
+        sort: DEFAULT_FILTERS.sort,
+      }),
+    );
 
-  const segmentRows = useMemo(() => rows.filter((r) => inSegment(r, segment)), [rows, segment]);
-  const teamCount = rows.filter((r) => inSegment(r, "business") && !r.isSelf).length;
-  const businessCount = rows.filter((r) => inSegment(r, "business")).length;
-  const customerCount = rows.length - businessCount;
+  const segmentRows = useMemo(
+    () =>
+      rows.filter(
+        (r) =>
+          inSegment(r, segment, segment === "contacts" && filters.archived) &&
+          (segment !== "contacts" || filters.scope !== "mine" || !!r.isMine),
+      ),
+    [rows, segment, filters.archived, filters.scope],
+  );
+  const activeContactCount = rows.filter(
+    (r) => inSegment(r, "contacts", false) && (filters.scope !== "mine" || !!r.isMine),
+  ).length;
+  const archivedCount = rows.filter(
+    (r) => inSegment(r, "contacts", true) && (filters.scope !== "mine" || !!r.isMine),
+  ).length;
+  const teamMemberCount = rows.filter((r) => inSegment(r, "team") && !r.isSelf).length;
+  const teamCount = rows.filter((r) => inSegment(r, "team")).length;
 
   const base = useMemo(() => baseFilter(rows, segment, filters), [rows, segment, filters]);
   const stageCounts = useMemo(() => countStages(base), [base]);
@@ -97,12 +141,16 @@ export function PeopleList({
     [segmentRows],
   );
   const visibleRows = useMemo(() => filterRows(rows, segment, filters), [rows, segment, filters]);
+  useEffect(() => {
+    if (preloadedProfile.current || visibleRows.length === 0) return;
+    preloadedProfile.current = true;
+    void router.preloadRoute({ to: "/people/$id", params: { id: visibleRows[0].person.id } });
+  }, [router, visibleRows]);
   const selectedRows = selectedShown(selected, visibleRows);
   const allState = shownSelection(selected, visibleRows);
 
   const toggle = (id: string) => setSelected((s) => toggleSelected(s, id));
   const toggleAll = () => setSelected((s) => toggleAllShown(s, visibleRows));
-  // Phones: a long press on a card starts selecting with that person.
   const startSelecting = (id: string) => {
     setSelecting(true);
     setSelected((s) => (s.has(id) ? s : toggleSelected(s, id)));
@@ -111,7 +159,7 @@ export function PeopleList({
     setSelected(new Set());
     setSelecting(false);
   };
-  const openAdd = (path: "business" | "customer") =>
+  const openAdd = (path: "contact" | "team") =>
     setAdd((a) => ({ open: true, path, key: a.key + 1 }));
   const filtersActive =
     filters.q.trim() !== "" ||
@@ -120,25 +168,43 @@ export function PeopleList({
   const toolbarProps = {
     segment,
     onSegment: changeSegment,
-    segmentCounts: { business: businessCount, customers: customerCount },
+    canSeeTeam,
+    segmentCounts: { contacts: activeContactCount, team: teamCount },
+    archivedCount,
     filters,
     setFilters,
+    onClearFilters: clearFilters,
     stageCounts,
     attentionCounts,
+    customerStatusOptions,
+    recruitingColumnOptions,
     locations,
     resultCount: visibleRows.length,
   };
 
   let body: React.ReactNode;
-  if (segment === "customers" && segmentRows.length === 0) {
+  if (segment === "contacts" && filters.archived && segmentRows.length === 0) {
+    body = (
+      <EmptyState
+        icon={<Archive />}
+        title="No archived contacts"
+        body="Contacts you archive stay hidden from your active list while keeping their purchase and activity history."
+        action={
+          <Button variant="outline" onClick={() => setFilters({ archived: false })}>
+            Back to active
+          </Button>
+        }
+      />
+    );
+  } else if (segment === "contacts" && segmentRows.length === 0) {
     body = (
       <EmptyState
         icon={<Contact />}
-        title="No customers yet"
-        body="Customers you add are private to you. Track what they buy, their monthly volume and when you last checked in."
+        title="No contacts yet"
+        body="Add people you know, prospects, and customers in one place."
         action={
-          <Button onClick={() => openAdd("customer")}>
-            <Plus /> Add a customer
+          <Button onClick={() => openAdd("contact")}>
+            <Plus /> Add contact
           </Button>
         }
       />
@@ -147,7 +213,7 @@ export function PeopleList({
     body = (
       <EmptyState
         icon={<SearchX />}
-        title={segment === "customers" ? "No customers match" : "No one matches"}
+        title={segment === "contacts" ? "No contacts match" : "No team members match"}
         body="Try a different search, or clear the filters to see everyone again."
         action={
           <Button variant="outline" onClick={clearFilters}>
@@ -181,36 +247,42 @@ export function PeopleList({
   }
 
   const showTeamHint =
-    segment === "business" && teamCount === 0 && !filtersActive && visibleRows.length > 0;
+    segment === "team" && teamMemberCount === 0 && !filtersActive && visibleRows.length > 0;
   const listLabel = `${visibleRows.length} ${
-    segment === "customers"
+    segment === "contacts"
       ? visibleRows.length === 1
-        ? "customer"
-        : "customers"
+        ? "contact"
+        : "contacts"
       : visibleRows.length === 1
         ? "person"
         : "people"
   }`;
 
+  const subtitle = canSeeTeam
+    ? `${plural(activeContactCount, "contact")} · ${
+        teamMemberCount ? `${teamMemberCount} on your team` : "No team members yet"
+      }`
+    : plural(activeContactCount, "contact");
+
   return (
     <div className={PAGE}>
       <PageHeader
         title="People"
-        subtitle={`${teamCount ? `${teamCount} on your team` : "No team members yet"} · ${plural(customerCount, "customer")}`}
+        subtitle={subtitle}
         actions={
           <>
             <Button
               variant="outline"
               onClick={() =>
-                exportRowsCsv(visibleRows, segment === "customers" ? "customers" : "people")
+                exportRowsCsv(visibleRows, segment === "contacts" ? "contacts" : "team")
               }
-              aria-label="Export this list as CSV"
+              aria-label="Export CSV"
             >
               <Download />
               <span className="hidden sm:inline">Export</span>
             </Button>
-            <Button onClick={() => openAdd(segment === "customers" ? "customer" : "business")}>
-              <UserPlus /> Add person
+            <Button onClick={() => openAdd(segment === "contacts" ? "contact" : "team")}>
+              <Plus /> {segment === "contacts" ? "Add contact" : "Add team member"}
             </Button>
           </>
         }
@@ -264,14 +336,13 @@ export function PeopleList({
         <div className="flex items-start gap-2.5 rounded-card bg-info-soft px-4 py-3 text-[13px] text-info-ink">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <p>
-            Your team starts here. Add a prospect you're talking with, and they'll show up under
-            you.{" "}
+            Your team starts here. When someone you sponsor registers, they&rsquo;ll appear here.{" "}
             <button
               type="button"
-              onClick={() => openAdd("business")}
+              onClick={() => openAdd("team")}
               className="rounded-sm font-semibold underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
             >
-              Add a prospect
+              Add a team member
             </button>
           </p>
         </div>
@@ -302,7 +373,7 @@ export function PeopleList({
 /** Candidates only see their own record. */
 export function CandidatePeople() {
   const user = useCurrentUser();
-  const rows = usePeopleRows();
+  const { rows } = usePeopleRows();
   const self: PersonRow[] = rows.filter((r) => r.isSelf);
   return (
     <div className={cn(PAGE, "max-w-3xl")}>
@@ -325,8 +396,8 @@ export function CandidatePeople() {
         <div className="grid gap-1">
           <p className="text-[13.5px] font-semibold">Your team will show up here</p>
           <p className="text-[13px] text-muted-foreground">
-            As a candidate you see only your own record. Once you start your business, the people
-            you sponsor and the customers you serve will be listed on this page.
+            As a candidate you see only your own record. Once you start your business, your contacts
+            and team members will appear on this page.
           </p>
         </div>
       </div>

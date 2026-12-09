@@ -12,36 +12,56 @@
  * Deleting an event removes its attendance rows, travel plans, shared costs
  * and the sandbox payments for those costs.
  */
-import type { CrmPerson } from "@/stores/peopleStore";
+import { isContact, isTeamMember, type CrmPerson } from "@/stores/peopleStore";
 import type { Logistics, Payment, SharedCost } from "@/stores/opsStore";
+import { contactOwnerId } from "./access";
 
 export interface RosterRemoval {
   people: CrmPerson[];
   removed?: CrmPerson;
-  /** Where the downline and customers went (the removed person's sponsor). */
+  /** Where the downline and contacts went (the removed person's sponsor / nearest team owner). */
   heirId: string | null;
-  /** Business people whose sponsor changed. */
+  /** Team members whose sponsor changed. */
   moved: string[];
-  /** Customers whose owner changed. */
+  /** Contacts whose owner/sponsor changed. */
   reassigned: string[];
 }
 
-/** The roster without `id`, with their downline and customers moved to their sponsor. */
+/** The roster without `id`, with their team downline and contacts moved to their heir. */
 export function rosterWithout(people: CrmPerson[], id: string): RosterRemoval {
-  const removed = people.find((p) => p.id === id);
+  const byId = new Map(people.map((p) => [p.id, p]));
+  const removed = byId.get(id);
   if (!removed) return { people, heirId: null, moved: [], reassigned: [] };
-  const heirId = removed.bizClass === "customer" ? null : (removed.sponsorId ?? null);
+  let heirId: string | null = null;
+  if (isTeamMember(removed)) {
+    heirId = removed.sponsorId ?? null;
+  } else {
+    // Walk contact chain cycle-safely up to nearest team owner.
+    const seen = new Set<string>([removed.id]);
+    let cur = contactOwnerId(removed);
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const anc = byId.get(cur);
+      if (!anc) break;
+      if (isTeamMember(anc)) {
+        heirId = anc.id;
+        break;
+      }
+      cur = contactOwnerId(anc);
+    }
+  }
   const moved: string[] = [];
   const reassigned: string[] = [];
   const out: CrmPerson[] = [];
   for (const p of people) {
     if (p.id === id) continue;
-    if (p.bizClass !== "customer" && p.sponsorId === id) {
+    if (isTeamMember(p) && p.sponsorId === id) {
       moved.push(p.id);
-      out.push({ ...p, sponsorId: heirId });
-    } else if (p.bizClass === "customer" && p.ownerId === id) {
+      out.push({ ...p, sponsorId: heirId && p.id !== heirId ? heirId : null });
+    } else if (isContact(p) && contactOwnerId(p) === id) {
       reassigned.push(p.id);
-      out.push({ ...p, ownerId: heirId });
+      const nextOwner = heirId && p.id !== heirId ? heirId : null;
+      out.push({ ...p, ownerId: nextOwner, sponsorId: nextOwner });
     } else {
       out.push(p);
     }
